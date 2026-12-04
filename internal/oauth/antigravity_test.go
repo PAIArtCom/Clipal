@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -17,8 +18,8 @@ import (
 const testAntigravityRedirectURI = "http://127.0.0.1:9876/oauth2callback"
 
 func TestAntigravityFallbackVersionMatchesCurrentRelease(t *testing.T) {
-	if defaultAntigravityVersionLabel != "2.35.2" {
-		t.Fatalf("defaultAntigravityVersionLabel = %q, want 2.35.2", defaultAntigravityVersionLabel)
+	if defaultAntigravityVersionLabel != "2.38.0" {
+		t.Fatalf("defaultAntigravityVersionLabel = %q, want 2.38.0", defaultAntigravityVersionLabel)
 	}
 }
 
@@ -256,7 +257,9 @@ func TestAntigravityRefreshDropsStalePaidTierMetadata(t *testing.T) {
   ]
 }`)
 		default:
-			t.Fatalf("unexpected path %q", r.URL.Path)
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
 		}
 	}))
 	defer server.Close()
@@ -402,8 +405,8 @@ func TestAntigravityCredentialFromTokenRequiresUsableProject(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if cred.AccountID != tc.wantProject || cred.Metadata["project_id"] != tc.wantProject {
-					t.Fatalf("project not populated: account=%q metadata=%q", cred.AccountID, cred.Metadata["project_id"])
+				if cred.AccountID != "" || cred.Metadata["project_id"] != tc.wantProject || AntigravityProjectID(cred) != tc.wantProject {
+					t.Fatalf("unexpected account/project: account=%q metadata=%q helper=%q", cred.AccountID, cred.Metadata["project_id"], AntigravityProjectID(cred))
 				}
 			}
 			wantOnboard := 0
@@ -417,5 +420,149 @@ func TestAntigravityCredentialFromTokenRequiresUsableProject(t *testing.T) {
 				t.Fatalf("onboard=%d operations=%d", onboardCalls, operationCalls)
 			}
 		})
+	}
+}
+
+func TestAntigravityExtractsGoogleUserIDAndPreservesProjectAcrossRefreshAndRepair(t *testing.T) {
+	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
+	idPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"109876543210987654321","email":"dnvspirit@gmail.com"}`))
+	idToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + idPayload + "."
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			_, _ = io.WriteString(w, `{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600,"token_type":"Bearer","id_token":"`+idToken+`"}`)
+		case "/userinfo":
+			_, _ = io.WriteString(w, `{"id":"109876543210987654321","email":"dnvspirit@gmail.com"}`)
+		case "/v1internal:loadCodeAssist":
+			_, _ = io.WriteString(w, `{"cloudaicompanionProject":"aicode-consumers","currentTier":{"id":"free-tier","name":"Antigravity"}}`)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+	}))
+	defer server.Close()
+
+	client := &AntigravityClient{
+		TokenURL:         server.URL + "/token",
+		UserInfoURL:      server.URL + "/userinfo",
+		CloudCodeURL:     server.URL,
+		CloudCodeVersion: "v1internal",
+		HTTPClient:       server.Client(),
+		Now:              func() time.Time { return now },
+	}
+
+	cred, err := client.credentialFromToken(context.Background(), &googleTokenResponse{
+		AccessToken:  "access-1",
+		RefreshToken: "refresh-1",
+		ExpiresIn:    3600,
+		IDToken:      idToken,
+	}, nil)
+	if err != nil {
+		t.Fatalf("credentialFromToken: %v", err)
+	}
+	if cred.AccountID != "109876543210987654321" || cred.Metadata["user_id"] != "109876543210987654321" {
+		t.Fatalf("user identity not extracted: account=%q user_id=%q", cred.AccountID, cred.Metadata["user_id"])
+	}
+	if cred.Metadata["project_id"] != "aicode-consumers" || AntigravityProjectID(cred) != "aicode-consumers" {
+		t.Fatalf("project_id = %q helper = %q", cred.Metadata["project_id"], AntigravityProjectID(cred))
+	}
+
+	// Numeric sub in AccountID must not cause requestedProjectID or Refresh/RepairProject to fail validateGoogleProjectID.
+	repaired, err := client.RepairProject(context.Background(), cred)
+	if err != nil {
+		t.Fatalf("RepairProject: %v", err)
+	}
+	if repaired.AccountID != "109876543210987654321" || repaired.Metadata["user_id"] != "109876543210987654321" || repaired.Metadata["project_id"] != "aicode-consumers" {
+		t.Fatalf("RepairProject corrupted identity/project: account=%q metadata=%v", repaired.AccountID, repaired.Metadata)
+	}
+
+	refreshed, err := client.Refresh(context.Background(), repaired)
+	if err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if refreshed.AccountID != "109876543210987654321" || refreshed.Metadata["user_id"] != "109876543210987654321" || refreshed.Metadata["project_id"] != "aicode-consumers" {
+		t.Fatalf("Refresh corrupted identity/project: account=%q metadata=%v", refreshed.AccountID, refreshed.Metadata)
+	}
+
+	// Fallback to id_token sub when /userinfo omits id.
+	idFallbackServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/userinfo":
+			_, _ = io.WriteString(w, `{"email":"dnvspirit@gmail.com"}`)
+		case "/v1internal:loadCodeAssist":
+			_, _ = io.WriteString(w, `{"cloudaicompanionProject":"aicode-consumers"}`)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+	}))
+	defer idFallbackServer.Close()
+
+	fallbackClient := &AntigravityClient{
+		UserInfoURL:      idFallbackServer.URL + "/userinfo",
+		CloudCodeURL:     idFallbackServer.URL,
+		CloudCodeVersion: "v1internal",
+		HTTPClient:       idFallbackServer.Client(),
+		Now:              func() time.Time { return now },
+	}
+	fallbackCred, err := fallbackClient.credentialFromToken(context.Background(), &googleTokenResponse{
+		AccessToken:  "access-1",
+		RefreshToken: "refresh-1",
+		ExpiresIn:    3600,
+		IDToken:      idToken,
+	}, nil)
+	if err != nil {
+		t.Fatalf("credentialFromToken id_token fallback: %v", err)
+	}
+	if fallbackCred.AccountID != "109876543210987654321" || fallbackCred.Metadata["user_id"] != "109876543210987654321" {
+		t.Fatalf("id_token fallback failed: account=%q metadata=%v", fallbackCred.AccountID, fallbackCred.Metadata)
+	}
+}
+
+func TestAntigravityCredentialFromToken_PreservesLegacyProjectIDAndDistinctNoEmailRefs(t *testing.T) {
+	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "upstream down", http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	client := &AntigravityClient{
+		UserInfoURL:      server.URL + "/userinfo",
+		CloudCodeURL:     server.URL,
+		CloudCodeVersion: "v1internal",
+		HTTPClient:       server.Client(),
+		Now:              func() time.Time { return now },
+	}
+	legacyPrev := &Credential{
+		Ref:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "synccrafts@gmail.com",
+		AccountID:    "aicode-consumers",
+		RefreshToken: "refresh-prev",
+	}
+	idPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"111111111111111111111","email":"synccrafts@gmail.com"}`))
+	idToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + idPayload + "."
+
+	refreshed, err := client.credentialFromToken(context.Background(), &googleTokenResponse{
+		AccessToken: "access-next",
+		ExpiresIn:   3600,
+		IDToken:     idToken,
+	}, legacyPrev)
+	if err != nil {
+		t.Fatalf("credentialFromToken legacy fallback: %v", err)
+	}
+	if refreshed.AccountID != "111111111111111111111" || refreshed.Metadata["project_id"] != "aicode-consumers" {
+		t.Fatalf("expected legacy project_id preserved and user_id extracted: account=%q metadata=%v", refreshed.AccountID, refreshed.Metadata)
+	}
+
+	refA := antigravityCredentialRef("", "111111111111111111111", "aicode-consumers")
+	refB := antigravityCredentialRef("", "222222222222222222222", "aicode-consumers")
+	if refA == refB {
+		t.Fatalf("expected distinct refs when email is empty and userID differs: %q", refA)
 	}
 }

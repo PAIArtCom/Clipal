@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/PAIArtCom/Clipal/internal/config"
+	oauthpkg "github.com/PAIArtCom/Clipal/internal/oauth"
 )
 
 const defaultAntigravityBaseURL = "https://daily-cloudcode-pa.googleapis.com"
@@ -34,7 +35,7 @@ func (cp *ClientProxy) createAntigravityOAuthRequestWithPayloadForProvider(origi
 	projectID := ""
 	if cred != nil {
 		accessToken = strings.TrimSpace(cred.AccessToken)
-		projectID = strings.TrimSpace(cred.Metadata[geminiOAuthProjectMetadata])
+		projectID = oauthpkg.AntigravityProjectID(cred)
 	}
 	if accessToken == "" {
 		return nil, fmt.Errorf("oauth credential %q has no access token", provider.NormalizedOAuthRef())

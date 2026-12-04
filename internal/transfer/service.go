@@ -606,10 +606,10 @@ func relinkCredentialRef(cfg *config.Config, store *oauth.Store, provider config
 		return
 	}
 	identity := oauth.AccountIdentityKey(cred)
-	oldRefIdentity := ""
+	var oldCred *oauth.Credential
 	if cred.Ref != oldRef && store != nil {
 		if existing, err := store.Load(provider, oldRef); err == nil && existing != nil {
-			oldRefIdentity = oauth.AccountIdentityKey(existing)
+			oldCred = existing
 		}
 	}
 	for _, client := range []*config.ClientConfig{&cfg.Claude, &cfg.OpenAI, &cfg.Google} {
@@ -619,16 +619,42 @@ func relinkCredentialRef(cfg *config.Config, store *oauth.Store, provider config
 				continue
 			}
 			boundIdentity := p.NormalizedOAuthIdentity()
-			if boundIdentity == "" {
-				boundIdentity = oldRefIdentity
+			if cred.Ref == oldRef {
+				if boundIdentity != "" && !oauth.ProviderBoundIdentityMatchesCredential(boundIdentity, cred) {
+					continue
+				}
+				p.OAuthRef = cred.Ref
+				if identity != "" {
+					p.OAuthIdentity = identity
+				}
+				continue
 			}
-			if boundIdentity != "" && boundIdentity != identity {
+			if !providerCanCrossRefRelink(boundIdentity, oldCred, cred) {
 				continue
 			}
 			p.OAuthRef = cred.Ref
-			p.OAuthIdentity = identity
+			if identity != "" {
+				p.OAuthIdentity = identity
+			}
 		}
 	}
+}
+
+func providerCanCrossRefRelink(boundIdentity string, oldCred *oauth.Credential, cred *oauth.Credential) bool {
+	identity := oauth.AccountIdentityKey(cred)
+	if boundIdentity != "" {
+		if identity != "" && boundIdentity == identity {
+			return true
+		}
+		if email := strings.ToLower(strings.TrimSpace(cred.Email)); email != "" && boundIdentity == "email:"+email {
+			return true
+		}
+		return false
+	}
+	if oldCred != nil {
+		return !oauth.AccountIdentityConflict(oldCred, cred) && oauth.SameAccountIdentity(oldCred, cred)
+	}
+	return true
 }
 
 func linkExternalCredential(cfg *config.Config, store *oauth.Store, cred *oauth.Credential) (config.Provider, string) {
@@ -653,17 +679,32 @@ func linkExternalCredential(cfg *config.Config, store *oauth.Store, cred *oauth.
 			continue
 		}
 		if p.NormalizedOAuthRef() == cred.Ref {
-			p.OAuthIdentity = identity
+			if bound := p.NormalizedOAuthIdentity(); !oauth.ProviderBoundIdentityMatchesCredential(bound, cred) {
+				continue
+			}
+			if identity != "" {
+				p.OAuthIdentity = identity
+			}
 			return *p, "reused"
 		}
-		matchesIdentity := p.NormalizedOAuthIdentity() != "" && p.NormalizedOAuthIdentity() == identity
-		if !matchesIdentity && store != nil {
-			if existing, err := store.Load(cred.Provider, p.NormalizedOAuthRef()); err == nil {
-				matchesIdentity = oauth.AccountIdentityKey(existing) == identity
+		var existingCred *oauth.Credential
+		if store != nil {
+			if existing, err := store.Load(cred.Provider, p.NormalizedOAuthRef()); err == nil && existing != nil {
+				if oauth.AccountIdentityConflict(existing, cred) {
+					continue
+				}
+				existingCred = existing
 			}
 		}
+		matchesIdentity := p.NormalizedOAuthIdentity() != "" && identity != "" && p.NormalizedOAuthIdentity() == identity
+		if !matchesIdentity && existingCred != nil {
+			matchesIdentity = oauth.SameAccountIdentity(existingCred, cred)
+		}
 		if matchesIdentity {
-			p.OAuthRef, p.OAuthIdentity = cred.Ref, identity
+			p.OAuthRef = cred.Ref
+			if identity != "" {
+				p.OAuthIdentity = identity
+			}
 			return *p, "relinked"
 		}
 	}
@@ -692,10 +733,7 @@ func desiredOAuthProviderName(cred *oauth.Credential) string {
 	providerPart := slugProviderName(string(cred.Provider))
 	identityPart := slugProviderName(cred.Email)
 	if cred.Provider == config.OAuthProviderAntigravity {
-		projectPart := slugProviderName(cred.AccountID)
-		if projectPart == "" {
-			projectPart = slugProviderName(cred.Metadata["project_id"])
-		}
+		projectPart := slugProviderName(oauth.AntigravityProjectID(cred))
 		if identityPart != "" && projectPart != "" {
 			identityPart += "-" + projectPart
 		} else if projectPart != "" {

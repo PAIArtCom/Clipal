@@ -25,7 +25,7 @@ const (
 	defaultCodexClientID     = "app_EMoamEEZ73f0CkXaXp7hrann"
 	defaultCodexScope        = "openid profile email offline_access api.connectors.read api.connectors.invoke"
 	defaultCodexOriginator   = "codex_cli_rs"
-	defaultCodexUserAgent    = "codex_cli_rs/0.172.0 (Mac OS 26.5.1; arm64) iTerm.app/3.6.11"
+	defaultCodexUserAgent    = "codex_cli_rs/0.174.0 (Mac OS 26.5.1; arm64) iTerm.app/3.6.11"
 	defaultCodexCallbackHost = "localhost"
 	defaultCodexCallbackPort = 1455
 	defaultCodexCallbackPath = "/auth/callback"
@@ -246,26 +246,46 @@ func (c *CodexClient) credentialFromToken(token *codexTokenResponse, previous *C
 	idToken := strings.TrimSpace(token.IDToken)
 	accessToken := strings.TrimSpace(token.AccessToken)
 	refreshToken := strings.TrimSpace(token.RefreshToken)
-	if previous != nil {
-		if idToken == "" {
-			idToken = strings.TrimSpace(previous.Metadata["id_token"])
-		}
-		if accessToken == "" {
-			accessToken = strings.TrimSpace(previous.AccessToken)
-		}
-		if refreshToken == "" {
-			refreshToken = strings.TrimSpace(previous.RefreshToken)
-		}
-	}
 	idInfo := parseCodexIdentityTokenInfo(idToken)
+	if accessToken == "" && previous != nil {
+		accessToken = strings.TrimSpace(previous.AccessToken)
+	}
+	if refreshToken == "" && previous != nil {
+		refreshToken = strings.TrimSpace(previous.RefreshToken)
+	}
+	if idToken == "" && previous != nil {
+		idToken = strings.TrimSpace(previous.Metadata["id_token"])
+	}
 	email, accountID := idInfo.Email, idInfo.AccountID
+	userID := idInfo.UserID
+	planType := idInfo.PlanType
 	accessInfo := parseCodexIdentityTokenInfo(accessToken)
-	if accessInfo.Email != "" || accessInfo.AccountID != "" {
+	if email == "" {
+		email = accessInfo.Email
+	}
+	if accountID == "" {
+		accountID = accessInfo.AccountID
+	}
+	if userID == "" {
+		userID = accessInfo.UserID
+	}
+	if planType == "" {
+		planType = accessInfo.PlanType
+	}
+	var prevIDInfo codexIdentityTokenInfo
+	if previous != nil && strings.TrimSpace(token.IDToken) == "" {
+		prevIDInfo = parseCodexIdentityTokenInfo(previous.Metadata["id_token"])
 		if email == "" {
-			email = accessInfo.Email
+			email = prevIDInfo.Email
 		}
 		if accountID == "" {
-			accountID = accessInfo.AccountID
+			accountID = prevIDInfo.AccountID
+		}
+		if userID == "" {
+			userID = prevIDInfo.UserID
+		}
+		if planType == "" {
+			planType = prevIDInfo.PlanType
 		}
 	}
 	expiresAt := time.Time{}
@@ -280,10 +300,13 @@ func (c *CodexClient) credentialFromToken(token *codexTokenResponse, previous *C
 	if idToken != "" {
 		metadata["id_token"] = idToken
 	}
-	if idInfo.PlanType != "" {
-		metadata["plan_type"] = idInfo.PlanType
+	if userID != "" {
+		metadata["chatgpt_user_id"] = userID
 	}
-	if idInfo.IsFedRAMP || accessInfo.IsFedRAMP {
+	if planType != "" {
+		metadata["plan_type"] = planType
+	}
+	if idInfo.IsFedRAMP || accessInfo.IsFedRAMP || prevIDInfo.IsFedRAMP {
 		metadata["chatgpt_account_is_fedramp"] = "true"
 	}
 	cred := &Credential{
@@ -324,17 +347,28 @@ func (c *CodexClient) credentialFromToken(token *codexTokenResponse, previous *C
 	return cred
 }
 
-func parseCodexIdentityToken(idToken string) (string, string) {
-	info := parseCodexIdentityTokenInfo(idToken)
-	return info.Email, info.AccountID
-}
-
 type codexIdentityTokenInfo struct {
 	Email     string
 	AccountID string
+	UserID    string
 	Sub       string
 	PlanType  string
 	IsFedRAMP bool
+}
+
+type codexIdentityClaims struct {
+	Email string `json:"email"`
+	Sub   string `json:"sub"`
+	Auth  struct {
+		ChatGPTAccountID        string `json:"chatgpt_account_id"`
+		ChatGPTUserID           string `json:"chatgpt_user_id"`
+		UserID                  string `json:"user_id"`
+		ChatGPTPlanType         string `json:"chatgpt_plan_type"`
+		ChatGPTAccountIsFedRAMP bool   `json:"chatgpt_account_is_fedramp"`
+	} `json:"https://api.openai.com/auth"`
+	Profile struct {
+		Email string `json:"email"`
+	} `json:"https://api.openai.com/profile"`
 }
 
 func parseCodexIdentityTokenInfo(idToken string) codexIdentityTokenInfo {
@@ -343,6 +377,7 @@ func parseCodexIdentityTokenInfo(idToken string) codexIdentityTokenInfo {
 		return codexIdentityTokenInfo{}
 	}
 	accountID := strings.TrimSpace(claims.Auth.ChatGPTAccountID)
+	userID := strings.TrimSpace(firstNonEmpty(claims.Auth.ChatGPTUserID, claims.Auth.UserID))
 	email := strings.TrimSpace(claims.Email)
 	if email == "" {
 		email = strings.TrimSpace(claims.Profile.Email)
@@ -350,6 +385,7 @@ func parseCodexIdentityTokenInfo(idToken string) codexIdentityTokenInfo {
 	return codexIdentityTokenInfo{
 		Email:     email,
 		AccountID: accountID,
+		UserID:    userID,
 		Sub:       strings.TrimSpace(claims.Sub),
 		PlanType:  strings.TrimSpace(claims.Auth.ChatGPTPlanType),
 		IsFedRAMP: claims.Auth.ChatGPTAccountIsFedRAMP,
@@ -360,38 +396,16 @@ func parseCodexPlanType(idToken string) string {
 	return parseCodexIdentityTokenInfo(idToken).PlanType
 }
 
-func parseCodexIdentityClaims(idToken string) (*struct {
-	Email string `json:"email"`
-	Sub   string `json:"sub"`
-	Auth  struct {
-		ChatGPTAccountID        string `json:"chatgpt_account_id"`
-		ChatGPTPlanType         string `json:"chatgpt_plan_type"`
-		ChatGPTAccountIsFedRAMP bool   `json:"chatgpt_account_is_fedramp"`
-	} `json:"https://api.openai.com/auth"`
-	Profile struct {
-		Email string `json:"email"`
-	} `json:"https://api.openai.com/profile"`
-}, bool) {
+func parseCodexIdentityClaims(idToken string) (*codexIdentityClaims, bool) {
 	parts := strings.Split(strings.TrimSpace(idToken), ".")
 	if len(parts) < 2 {
 		return nil, false
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
 	if err != nil {
 		return nil, false
 	}
-	var claims struct {
-		Email string `json:"email"`
-		Sub   string `json:"sub"`
-		Auth  struct {
-			ChatGPTAccountID        string `json:"chatgpt_account_id"`
-			ChatGPTPlanType         string `json:"chatgpt_plan_type"`
-			ChatGPTAccountIsFedRAMP bool   `json:"chatgpt_account_is_fedramp"`
-		} `json:"https://api.openai.com/auth"`
-		Profile struct {
-			Email string `json:"email"`
-		} `json:"https://api.openai.com/profile"`
-	}
+	var claims codexIdentityClaims
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return nil, false
 	}

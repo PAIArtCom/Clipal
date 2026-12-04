@@ -9,6 +9,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
+	"github.com/PAIArtCom/Clipal/internal/config"
 	"golang.org/x/text/language"
 )
 
@@ -63,7 +64,27 @@ func (e *RequestEnvironment) Complete() bool {
 }
 
 func AccountDeviceID(c *Credential) string {
-	identity := normalizeIdentityString(c.AccountID)
+	if c == nil {
+		return ""
+	}
+	var identity string
+	switch normalizeProvider(c.Provider) {
+	case config.OAuthProviderAntigravity:
+		identity = antigravityUserID(c)
+	case config.OAuthProviderCodex:
+		accountID := normalizeIdentityString(c.AccountID)
+		userID := codexUserID(c)
+		switch {
+		case accountID != "" && userID != "":
+			identity = accountID + ":" + userID
+		case accountID != "":
+			identity = accountID
+		case userID != "":
+			identity = "user:" + userID
+		}
+	default:
+		identity = normalizeIdentityString(c.AccountID)
+	}
 	if identity == "" {
 		identity = AccountIdentityKey(c)
 	}

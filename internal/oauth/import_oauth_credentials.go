@@ -155,16 +155,11 @@ func ParseCodexNativeAuthCredential(data []byte) (*Credential, error) {
 		return nil, fmt.Errorf("codex auth.json missing tokens.access_token")
 	}
 
-	email, tokenAccountID := parseCodexIdentityToken(raw.Tokens.IDToken)
-	if accessTokenEmail, accessTokenAccountID := parseCodexIdentityToken(raw.Tokens.AccessToken); accessTokenEmail != "" || accessTokenAccountID != "" {
-		if email == "" {
-			email = accessTokenEmail
-		}
-		if tokenAccountID == "" {
-			tokenAccountID = accessTokenAccountID
-		}
-	}
-	accountID := strings.TrimSpace(firstNonEmpty(raw.Tokens.AccountID, tokenAccountID))
+	idInfo := parseCodexIdentityTokenInfo(raw.Tokens.IDToken)
+	accessInfo := parseCodexIdentityTokenInfo(raw.Tokens.AccessToken)
+	email := strings.TrimSpace(firstNonEmpty(idInfo.Email, accessInfo.Email))
+	accountID := strings.TrimSpace(firstNonEmpty(raw.Tokens.AccountID, idInfo.AccountID, accessInfo.AccountID))
+	userID := strings.TrimSpace(firstNonEmpty(idInfo.UserID, accessInfo.UserID))
 	if email == "" && accountID == "" {
 		return nil, fmt.Errorf("codex auth.json missing email/account_id")
 	}
@@ -193,7 +188,10 @@ func ParseCodexNativeAuthCredential(data []byte) (*Credential, error) {
 	if accountID != "" {
 		cred.Metadata["chatgpt_account_id"] = accountID
 	}
-	if planType := parseCodexPlanType(raw.Tokens.IDToken); planType != "" {
+	if userID != "" {
+		cred.Metadata["chatgpt_user_id"] = userID
+	}
+	if planType := firstNonEmpty(idInfo.PlanType, accessInfo.PlanType); planType != "" {
 		cred.Metadata["plan_type"] = planType
 	}
 	return cred, nil
@@ -211,16 +209,11 @@ func isCodexNativeAuthFile(raw codexNativeAuthFile) bool {
 }
 
 func parseCLIProxyAPICodexCredential(raw cliProxyAPICredentialFile) (*Credential, error) {
-	email := strings.TrimSpace(raw.Email)
-	accountID := strings.TrimSpace(firstNonEmpty(raw.AccountID, raw.ChatGPTAccountID))
-	if tokenEmail, tokenAccountID := parseCodexIdentityToken(raw.IDToken); tokenEmail != "" || tokenAccountID != "" {
-		if email == "" {
-			email = tokenEmail
-		}
-		if accountID == "" {
-			accountID = tokenAccountID
-		}
-	}
+	idInfo := parseCodexIdentityTokenInfo(raw.IDToken)
+	accessInfo := parseCodexIdentityTokenInfo(raw.AccessToken)
+	email := strings.TrimSpace(firstNonEmpty(raw.Email, idInfo.Email, accessInfo.Email))
+	accountID := strings.TrimSpace(firstNonEmpty(raw.AccountID, raw.ChatGPTAccountID, idInfo.AccountID, accessInfo.AccountID))
+	userID := strings.TrimSpace(firstNonEmpty(raw.ChatGPTUserID, idInfo.UserID, accessInfo.UserID))
 
 	if strings.TrimSpace(raw.AccessToken) == "" {
 		return nil, fmt.Errorf("codex credential missing access_token")
@@ -252,7 +245,7 @@ func parseCLIProxyAPICodexCredential(raw cliProxyAPICredentialFile) (*Credential
 		strings.TrimSpace(raw.OrganizationID) != "" ||
 		strings.TrimSpace(raw.PlanType) != "" ||
 		strings.TrimSpace(raw.ClientID) != "" ||
-		strings.TrimSpace(raw.ChatGPTUserID) != "" ||
+		userID != "" ||
 		strings.TrimSpace(raw.ChatGPTAccountID) != "" {
 		cred.Metadata = map[string]string{}
 		if idToken != "" {
@@ -267,7 +260,7 @@ func parseCLIProxyAPICodexCredential(raw cliProxyAPICredentialFile) (*Credential
 		if clientID := strings.TrimSpace(raw.ClientID); clientID != "" {
 			cred.Metadata["client_id"] = clientID
 		}
-		if userID := strings.TrimSpace(raw.ChatGPTUserID); userID != "" {
+		if userID != "" {
 			cred.Metadata["chatgpt_user_id"] = userID
 		}
 		if chatGPTAccountID := strings.TrimSpace(raw.ChatGPTAccountID); chatGPTAccountID != "" {
@@ -334,6 +327,10 @@ func parseCLIProxyAPIAntigravityCredential(raw cliProxyAPICredentialFile) (*Cred
 	accessToken := strings.TrimSpace(firstNonEmpty(raw.AccessToken, stringValue(raw.Token, "access_token")))
 	refreshToken := strings.TrimSpace(firstNonEmpty(raw.RefreshToken, stringValue(raw.Token, "refresh_token")))
 	tokenType := strings.TrimSpace(firstNonEmpty(raw.TokenType, stringValue(raw.Token, "token_type")))
+	idToken := strings.TrimSpace(firstNonEmpty(raw.IDToken, stringValue(raw.Token, "id_token")))
+	idInfo := parseGoogleIDToken(idToken)
+	email = strings.TrimSpace(firstNonEmpty(email, idInfo.Email))
+	userID := strings.TrimSpace(idInfo.ID)
 	expiryValue := firstNonNil(raw.Expired, raw.ExpiresAt, raw.Expiry, stringValue(raw.Token, "expiry"))
 
 	if accessToken == "" {
@@ -353,10 +350,10 @@ func parseCLIProxyAPIAntigravityCredential(raw cliProxyAPICredentialFile) (*Cred
 	}
 
 	cred := &Credential{
-		Ref:          antigravityCredentialRef(email, projectID),
+		Ref:          antigravityCredentialRef(email, userID, projectID),
 		Provider:     config.OAuthProviderAntigravity,
 		Email:        email,
-		AccountID:    projectID,
+		AccountID:    userID,
 		AccessToken:  accessToken,
 		RefreshToken: refreshToken,
 		ExpiresAt:    expiresAt,
@@ -366,6 +363,9 @@ func parseCLIProxyAPIAntigravityCredential(raw cliProxyAPICredentialFile) (*Cred
 			"checked":      strconv.FormatBool(raw.Checked),
 			"auto_project": strconv.FormatBool(raw.Auto),
 		},
+	}
+	if userID != "" {
+		cred.Metadata["user_id"] = userID
 	}
 	if tokenType != "" {
 		cred.Metadata["token_type"] = tokenType

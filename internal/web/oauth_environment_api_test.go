@@ -467,6 +467,51 @@ func TestProviderDiagnosticsScopesReferenceEvidenceWhenTargetIsBlocked(t *testin
 	}
 }
 
+func TestAntigravityLegacyBoundIdentityCanReadEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	h := NewHandler(dir, "test", nil)
+	if err := os.WriteFile(filepath.Join(dir, "google.yaml"), []byte(`providers:
+  - name: antigravity-synccrafts-gmail-com-aicode-consumers
+    auth_type: oauth
+    oauth_provider: antigravity
+    oauth_ref: antigravity-synccrafts-gmail-com-aicode-consumers
+    oauth_identity: "acct:aicode-consumers"
+    priority: 1
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cred := &oauth.Credential{
+		Provider:     config.OAuthProviderAntigravity,
+		Ref:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Email:        "synccrafts@gmail.com",
+		AccountID:    "aicode-consumers",
+		AccessToken:  "secret-access",
+		RefreshToken: "secret-refresh",
+		Metadata: map[string]string{
+			"project_id": "aicode-consumers",
+		},
+	}
+	if err := h.api.oauth.Store().Save(cred); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	h.api.HandleProviderEnvironment(w, httptest.NewRequest(http.MethodGet, "/api/providers/gemini/antigravity-synccrafts-gmail-com-aicode-consumers/oauth-environment", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var result environmentResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.AccountIdentity != "email:synccrafts@gmail.com" {
+		t.Fatalf("account_identity = %q, want email:synccrafts@gmail.com", result.AccountIdentity)
+	}
+	if result.AccountID != "" || result.IdentitySource != "account_identity_fallback" {
+		t.Fatalf("unexpected account_id=%q identity_source=%q", result.AccountID, result.IdentitySource)
+	}
+}
+
 func hasEnvironmentEvidence(evidence []oauth.EnvironmentEvidence, state oauth.EnvironmentEvidenceState, scope oauth.EnvironmentEvidenceScope) bool {
 	for _, item := range evidence {
 		if item.State == state && item.Scope == scope {

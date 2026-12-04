@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,7 +39,14 @@ type googleTokenResponse struct {
 	IDToken      string `json:"id_token"`
 }
 
+type googleUserInfo struct {
+	ID    string
+	Email string
+}
+
 type googleUserInfoResponse struct {
+	ID    string `json:"id"`
+	Sub   string `json:"sub"`
 	Email string `json:"email"`
 }
 
@@ -73,22 +81,22 @@ func exchangeGoogleToken(ctx context.Context, client *http.Client, endpoint stri
 	return &token, nil
 }
 
-func fetchGoogleUserEmail(ctx context.Context, client *http.Client, endpoint, accessToken string) (string, error) {
+func fetchGoogleUserInfo(ctx context.Context, client *http.Client, endpoint, accessToken string) (googleUserInfo, error) {
 	accessToken = strings.TrimSpace(accessToken)
 	if accessToken == "" {
-		return "", fmt.Errorf("missing access token")
+		return googleUserInfo{}, fmt.Errorf("missing access token")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", err
+		return googleUserInfo{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", err
+		return googleUserInfo{}, err
 	}
 	defer func() {
 		_ = resp.Body.Close()
@@ -96,17 +104,58 @@ func fetchGoogleUserEmail(ctx context.Context, client *http.Client, endpoint, ac
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return googleUserInfo{}, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("userinfo request failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return googleUserInfo{}, fmt.Errorf("userinfo request failed with status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	var info googleUserInfoResponse
 	if err := json.Unmarshal(body, &info); err != nil {
-		return "", err
+		return googleUserInfo{}, err
 	}
-	return strings.TrimSpace(info.Email), nil
+	return googleUserInfo{
+		ID:    strings.TrimSpace(firstNonEmpty(info.ID, info.Sub)),
+		Email: strings.TrimSpace(info.Email),
+	}, nil
+}
+
+func parseGoogleIDToken(idToken string) googleUserInfo {
+	parts := strings.Split(strings.TrimSpace(idToken), ".")
+	if len(parts) < 2 {
+		return googleUserInfo{}
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+	if err != nil {
+		return googleUserInfo{}
+	}
+	var claims struct {
+		Sub   string `json:"sub"`
+		Email string `json:"email"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return googleUserInfo{}
+	}
+	return googleUserInfo{
+		ID:    strings.TrimSpace(claims.Sub),
+		Email: strings.TrimSpace(claims.Email),
+	}
+}
+
+func googleIDTokenSubFromCredential(cred *Credential) string {
+	var idToken string
+	if rawTokenJSON := credentialMetadataValue(cred, "token_json"); rawTokenJSON != "" {
+		var raw struct {
+			IDToken string `json:"id_token"`
+		}
+		if err := json.Unmarshal([]byte(rawTokenJSON), &raw); err == nil {
+			idToken = raw.IDToken
+		}
+	}
+	if idToken == "" {
+		idToken = credentialMetadataValue(cred, "id_token")
+	}
+	return parseGoogleIDToken(idToken).ID
 }
 
 func extractGoogleProjectID(payload map[string]any) string {

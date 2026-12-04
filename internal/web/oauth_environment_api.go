@@ -80,7 +80,7 @@ func setAccountEnvironmentChecks(report *consistencyReport, cred *oauth.Credenti
 	if cred.Environment.DeviceID == oauth.AccountDeviceID(cred) {
 		accountChecks = append(accountChecks, consistencyCheck{Name: "account_identity", Status: "ok", Detail: "Persistent device ID matches this OAuth account."})
 	}
-	if cred.AccountID == "" {
+	if cred.AccountIdentity().AccountID == "" {
 		accountChecks = append(accountChecks, consistencyCheck{Name: "identity_source", Status: "pending", Detail: "Account ID is unavailable; device ID uses the stable account identity fallback."})
 	}
 	if cred.Environment.NeedsConfirmation || !cred.Environment.Complete() {
@@ -142,7 +142,7 @@ func (a *API) environmentProvider(w http.ResponseWriter, r *http.Request) (confi
 		writeError(w, "OAuth credential is unavailable", http.StatusConflict)
 		return config.Provider{}, nil, nil, false
 	}
-	if expected := p.NormalizedOAuthIdentity(); expected != "" && expected != oauth.AccountIdentityKey(cred) {
+	if expected := p.NormalizedOAuthIdentity(); !oauth.ProviderBoundIdentityMatchesCredential(expected, cred) {
 		writeError(w, "OAuth account identity does not match provider", http.StatusConflict)
 		return config.Provider{}, nil, nil, false
 	}
@@ -186,8 +186,9 @@ func (a *API) HandleProviderEnvironment(w http.ResponseWriter, r *http.Request) 
 		}
 		cred = updated
 	}
+	profile := cred.EnvironmentProfile()
 	source := "account_id"
-	if strings.TrimSpace(cred.AccountID) == "" {
+	if strings.TrimSpace(profile.Identity.AccountID) == "" {
 		source = "account_identity_fallback"
 	}
 	upstream := map[string]string{}
@@ -196,8 +197,7 @@ func (a *API) HandleProviderEnvironment(w http.ResponseWriter, r *http.Request) 
 			upstream[key] = value
 		}
 	}
-	profile := cred.EnvironmentProfile()
-	writeJSON(w, environmentResponse{Environment: profile.Request, AccountEnvironment: profile, AccountID: cred.AccountID, AccountIdentity: profile.Identity.Key, IdentitySource: source, UpstreamRegion: upstream})
+	writeJSON(w, environmentResponse{Environment: profile.Request, AccountEnvironment: profile, AccountID: profile.Identity.AccountID, AccountIdentity: profile.Identity.Key, IdentitySource: source, UpstreamRegion: upstream})
 }
 
 var diagnosticTarget = oauth.EnvironmentTarget

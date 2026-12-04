@@ -2068,6 +2068,149 @@ func TestHandleGetOAuthSession_AntigravityFlowRequiresExplicitLink(t *testing.T)
 	}
 }
 
+func TestHandleLinkOAuthSession_AntigravitySecondAccountSharingProjectDoesNotOverwriteFirst(t *testing.T) {
+	now := time.Date(2026, 4, 22, 10, 30, 0, 0, time.UTC)
+	idPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"222222222222222222222","email":"dnvspirit@gmail.com"}`))
+	idToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + idPayload + "."
+
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"access-2","refresh_token":"refresh-2","expires_in":3600,"token_type":"Bearer","id_token":"`+idToken+`"}`)
+	}))
+	defer tokenServer.Close()
+
+	userInfoServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"222222222222222222222","email":"dnvspirit@gmail.com"}`)
+	}))
+	defer userInfoServer.Close()
+
+	cloudCodeServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"cloudaicompanionProject":"aicode-consumers","currentTier":{"id":"free-tier"}}`)
+	}))
+	defer cloudCodeServer.Close()
+
+	api := newTestOAuthAPI(t, oauthpkg.WithAntigravityClient(&oauthpkg.AntigravityClient{
+		AuthURL:           "https://accounts.google.com/o/oauth2/v2/auth",
+		TokenURL:          tokenServer.URL,
+		UserInfoURL:       userInfoServer.URL,
+		CloudCodeURL:      cloudCodeServer.URL,
+		DailyCloudCodeURL: cloudCodeServer.URL,
+		ClientID:          "test-client",
+		ClientSecret:      "test-secret",
+		CallbackHost:      "127.0.0.1",
+		CallbackPort:      0,
+		CallbackPath:      "/oauth2callback",
+		HTTPClient:        tokenServer.Client(),
+		Now:               func() time.Time { return now },
+		Sleep:             func(time.Duration) {},
+	}))
+
+	if err := os.WriteFile(filepath.Join(api.configDir, "google.yaml"), []byte(`mode: auto
+providers:
+  - name: "antigravity-synccrafts-gmail-com-aicode-consumers"
+    auth_type: "oauth"
+    oauth_provider: "antigravity"
+    oauth_ref: "antigravity-synccrafts-gmail-com-aicode-consumers"
+    oauth_identity: "acct:aicode-consumers"
+    priority: 1
+    enabled: true
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	firstCred := &oauthpkg.Credential{
+		Ref:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "synccrafts@gmail.com",
+		AccountID:    "aicode-consumers",
+		AccessToken:  "access-1",
+		RefreshToken: "refresh-1",
+		Metadata: map[string]string{
+			"project_id": "aicode-consumers",
+		},
+	}
+	if err := api.oauth.Store().Save(firstCred); err != nil {
+		t.Fatalf("Save firstCred: %v", err)
+	}
+
+	start := startOAuthSessionFor(t, api, "gemini", "antigravity")
+	completeOAuthCallback(t, start)
+	got := linkOAuthSessionFor(t, api, start.SessionID, "gemini")
+
+	if got["provider_action"] != "created" {
+		t.Fatalf("provider_action = %v, want created", got["provider_action"])
+	}
+	if got["provider_name"] != "antigravity-dnvspirit-gmail-com-aicode-consumers" {
+		t.Fatalf("provider_name = %v, want antigravity-dnvspirit-gmail-com-aicode-consumers", got["provider_name"])
+	}
+
+	cfg, err := config.Load(api.configDir)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	if len(cfg.Google.Providers) != 2 {
+		t.Fatalf("providers len = %d, want 2", len(cfg.Google.Providers))
+	}
+	if cfg.Google.Providers[0].Name != "antigravity-synccrafts-gmail-com-aicode-consumers" ||
+		cfg.Google.Providers[0].NormalizedOAuthRef() != "antigravity-synccrafts-gmail-com-aicode-consumers" {
+		t.Fatalf("first provider modified: %#v", cfg.Google.Providers[0])
+	}
+	if cfg.Google.Providers[1].Name != "antigravity-dnvspirit-gmail-com-aicode-consumers" ||
+		cfg.Google.Providers[1].NormalizedOAuthRef() != "antigravity-dnvspirit-gmail-com-aicode-consumers" ||
+		cfg.Google.Providers[1].NormalizedOAuthIdentity() != "acct:222222222222222222222" {
+		t.Fatalf("second provider mismatch: %#v", cfg.Google.Providers[1])
+	}
+
+	loadedFirst, err := api.oauth.Load(config.OAuthProviderAntigravity, firstCred.Ref)
+	if err != nil || loadedFirst.Email != "synccrafts@gmail.com" || loadedFirst.AccessToken != "access-1" {
+		t.Fatalf("first credential lost or overwritten: %#v err=%v", loadedFirst, err)
+	}
+	loadedSecond, err := api.oauth.Load(config.OAuthProviderAntigravity, "antigravity-dnvspirit-gmail-com-aicode-consumers")
+	if err != nil || loadedSecond.Email != "dnvspirit@gmail.com" || loadedSecond.AccountID != "222222222222222222222" {
+		t.Fatalf("second credential mismatch: %#v err=%v", loadedSecond, err)
+	}
+}
+
+func TestEnsureOAuthProviderLinked_DoesNotRelinkLegacyAntigravityProjectIdentityAcrossUsers(t *testing.T) {
+	cc := &config.ClientConfig{
+		Providers: []config.Provider{
+			{
+				Name:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+				AuthType:      config.ProviderAuthTypeOAuth,
+				OAuthProvider: config.OAuthProviderAntigravity,
+				OAuthRef:      "antigravity-synccrafts-gmail-com-aicode-consumers",
+				OAuthIdentity: "acct:aicode-consumers",
+				Priority:      1,
+				Enabled:       ptr(true),
+			},
+		},
+	}
+	cred := &oauthpkg.Credential{
+		Ref:       "antigravity-dnvspirit-gmail-com-aicode-consumers",
+		Provider:  config.OAuthProviderAntigravity,
+		Email:     "dnvspirit@gmail.com",
+		AccountID: "222222222222222222222",
+		Metadata: map[string]string{
+			"user_id":    "222222222222222222222",
+			"project_id": "aicode-consumers",
+		},
+	}
+
+	link := ensureOAuthProviderLinked(cc, cred, func(config.OAuthProvider, string) (*oauthpkg.Credential, error) {
+		return nil, os.ErrNotExist
+	})
+	if link.Action != oauthProviderActionCreated {
+		t.Fatalf("action = %q, want created", link.Action)
+	}
+	if len(cc.Providers) != 2 {
+		t.Fatalf("providers len = %d, want 2", len(cc.Providers))
+	}
+	if cc.Providers[0].NormalizedOAuthRef() != "antigravity-synccrafts-gmail-com-aicode-consumers" {
+		t.Fatalf("existing provider was relinked: %#v", cc.Providers[0])
+	}
+}
+
 type startedOAuthSession struct {
 	SessionID string
 	AuthURL   string
@@ -2186,4 +2329,42 @@ func findOAuthImportResult(results []OAuthImportFileResultResponse, file string)
 		}
 	}
 	return OAuthImportFileResultResponse{}
+}
+
+func TestSameOAuthImportCandidate_RejectsConflictingAccountsWithSameRef(t *testing.T) {
+	alice := &oauthpkg.Credential{
+		Ref:       "antigravity-aicode-consumers",
+		Provider:  config.OAuthProviderAntigravity,
+		Email:     "synccrafts@gmail.com",
+		AccountID: "111111111111111111111",
+		Metadata:  map[string]string{"user_id": "111111111111111111111", "project_id": "aicode-consumers"},
+	}
+	bob := &oauthpkg.Credential{
+		Ref:       "antigravity-aicode-consumers",
+		Provider:  config.OAuthProviderAntigravity,
+		Email:     "dnvspirit@gmail.com",
+		AccountID: "222222222222222222222",
+		Metadata:  map[string]string{"user_id": "222222222222222222222", "project_id": "aicode-consumers"},
+	}
+	if sameOAuthImportCandidate(alice, bob) {
+		t.Fatalf("expected conflicting accounts sharing fallback ref not to deduplicate")
+	}
+
+	codexA := &oauthpkg.Credential{
+		Ref:       "codex-ws-shared",
+		Provider:  config.OAuthProviderCodex,
+		Email:     "alice@co.example",
+		AccountID: "ws_shared",
+		Metadata:  map[string]string{"chatgpt_user_id": "user_alice"},
+	}
+	codexB := &oauthpkg.Credential{
+		Ref:       "codex-ws-shared",
+		Provider:  config.OAuthProviderCodex,
+		Email:     "bob@co.example",
+		AccountID: "ws_shared",
+		Metadata:  map[string]string{"chatgpt_user_id": "user_bob"},
+	}
+	if sameOAuthImportCandidate(codexA, codexB) {
+		t.Fatalf("expected conflicting Codex team accounts sharing fallback ref not to deduplicate")
+	}
 }

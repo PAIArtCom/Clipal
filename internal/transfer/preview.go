@@ -89,24 +89,34 @@ func providerMap(cfg *config.Config) map[string]config.Provider {
 }
 
 func credentialChanges(current []oauth.Credential, incoming []Credential, replace bool) ImportChangeCounts {
-	before := map[string]struct{}{}
-	for _, credential := range current {
-		before[credentialIdentity(credential)] = struct{}{}
-	}
-	after := map[string]struct{}{}
+	matchedCurrent := make([]bool, len(current))
 	changes := ImportChangeCounts{}
 	for _, item := range incoming {
-		identity := credentialIdentity(item.toOAuth())
-		after[identity] = struct{}{}
-		if _, ok := before[identity]; ok {
+		cred := item.toOAuth()
+		identity := credentialIdentity(cred)
+		matchIdx := -1
+		for i := range current {
+			if current[i].Provider != cred.Provider {
+				continue
+			}
+			if oauth.AccountIdentityConflict(&current[i], &cred) {
+				continue
+			}
+			if credentialIdentity(current[i]) == identity || oauth.SameAccountIdentity(&current[i], &cred) || (current[i].Ref != "" && current[i].Ref == cred.Ref) {
+				matchIdx = i
+				break
+			}
+		}
+		if matchIdx >= 0 {
+			matchedCurrent[matchIdx] = true
 			changes.Updated++
 		} else {
 			changes.Added++
 		}
 	}
 	if replace {
-		for identity := range before {
-			if _, ok := after[identity]; !ok {
+		for i := range current {
+			if !matchedCurrent[i] {
 				changes.Removed++
 			}
 		}
@@ -141,27 +151,38 @@ func externalProviderChanges(current *config.Config, currentCredentials []oauth.
 		changes.Added = len(incoming)
 		return changes
 	}
-	credentialByRef := map[string]string{}
-	for _, credential := range currentCredentials {
-		credentialByRef[string(credential.Provider)+"\x00"+credential.Ref] = credentialIdentity(credential)
+	credByRef := make(map[string]*oauth.Credential, len(currentCredentials))
+	for i := range currentCredentials {
+		c := &currentCredentials[i]
+		credByRef[string(c.Provider)+"\x00"+c.Ref] = c
 	}
 	providers := providerMap(current)
 	for _, item := range incoming {
 		credential := item.toOAuth()
-		identity := credentialIdentity(credential)
+		identity := oauth.AccountIdentityKey(&credential)
 		client := externalCredentialClient(credential.Provider)
 		matched := false
 		for key, provider := range providers {
 			if key[:len(client)+1] != client+"\x00" || !provider.UsesOAuth() || provider.NormalizedOAuthProvider() != credential.Provider {
 				continue
 			}
-			providerIdentity := provider.NormalizedOAuthIdentity()
-			if providerIdentity != "" {
-				providerIdentity = string(credential.Provider) + "\x00" + providerIdentity
-			} else {
-				providerIdentity = credentialByRef[string(credential.Provider)+"\x00"+provider.NormalizedOAuthRef()]
+			existingCred := credByRef[string(credential.Provider)+"\x00"+provider.NormalizedOAuthRef()]
+			if existingCred != nil && oauth.AccountIdentityConflict(existingCred, &credential) {
+				continue
 			}
-			if provider.NormalizedOAuthRef() == credential.Ref || providerIdentity == identity {
+			if provider.NormalizedOAuthRef() == credential.Ref {
+				if oauth.ProviderBoundIdentityMatchesCredential(provider.NormalizedOAuthIdentity(), &credential) {
+					matched = true
+					break
+				}
+				continue
+			}
+			bound := provider.NormalizedOAuthIdentity()
+			if bound != "" && identity != "" && bound == identity {
+				matched = true
+				break
+			}
+			if existingCred != nil && oauth.SameAccountIdentity(existingCred, &credential) {
 				matched = true
 				break
 			}

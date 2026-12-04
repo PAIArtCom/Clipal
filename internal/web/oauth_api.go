@@ -889,10 +889,7 @@ func desiredOAuthProviderName(cred *oauthpkg.Credential) string {
 	providerPart := slugOAuthProviderNamePart(string(cred.Provider))
 	identityPart := slugOAuthProviderNamePart(cred.Email)
 	if cred.Provider == config.OAuthProviderAntigravity {
-		projectPart := slugOAuthProviderNamePart(cred.AccountID)
-		if projectPart == "" {
-			projectPart = slugOAuthProviderNamePart(cred.Metadata["project_id"])
-		}
+		projectPart := slugOAuthProviderNamePart(oauthpkg.AntigravityProjectID(cred))
 		switch {
 		case identityPart != "" && projectPart != "":
 			identityPart = normalizeOAuthProviderNameBase(identityPart + "-" + projectPart)

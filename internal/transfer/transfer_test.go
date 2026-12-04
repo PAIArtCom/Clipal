@@ -1295,3 +1295,146 @@ func TestNativeLegacyGoogleChannelMigration(t *testing.T) {
 		t.Fatalf("expected configuration conflict, got %v", err)
 	}
 }
+
+func TestLinkExternalCredential_AntigravitySharedProjectCreatesSeparateProvider(t *testing.T) {
+	dir := t.TempDir()
+	store := oauth.NewStore(dir)
+	first := &oauth.Credential{
+		Ref:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "synccrafts@gmail.com",
+		AccountID:    "aicode-consumers",
+		AccessToken:  "token-first",
+		RefreshToken: "refresh-first",
+		Metadata: map[string]string{
+			"project_id": "aicode-consumers",
+		},
+	}
+	if err := store.Save(first); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := true
+	cfg := &config.Config{
+		Global: config.DefaultGlobalConfig(),
+		Claude: config.ClientConfig{Mode: config.ClientModeAuto},
+		OpenAI: config.ClientConfig{Mode: config.ClientModeAuto},
+		Google: config.ClientConfig{
+			Mode: config.ClientModeAuto,
+			Providers: []config.Provider{
+				{
+					Name:          first.Ref,
+					AuthType:      config.ProviderAuthTypeOAuth,
+					OAuthProvider: config.OAuthProviderAntigravity,
+					OAuthRef:      first.Ref,
+					OAuthIdentity: "acct:aicode-consumers",
+					Priority:      1,
+					Enabled:       &enabled,
+				},
+			},
+		},
+	}
+
+	second := &oauth.Credential{
+		Ref:          "antigravity-dnvspirit-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "dnvspirit@gmail.com",
+		AccountID:    "222222222222222222222",
+		AccessToken:  "token-second",
+		RefreshToken: "refresh-second",
+		Metadata: map[string]string{
+			"user_id":    "222222222222222222222",
+			"project_id": "aicode-consumers",
+		},
+	}
+	if err := store.Save(second); err != nil {
+		t.Fatal(err)
+	}
+
+	provider, action := linkExternalCredential(cfg, store, second)
+	if action != "created" {
+		t.Fatalf("action = %q, want created", action)
+	}
+	if provider.Name != "antigravity-dnvspirit-gmail-com-aicode-consumers" {
+		t.Fatalf("provider name = %q, want antigravity-dnvspirit-gmail-com-aicode-consumers", provider.Name)
+	}
+	if len(cfg.Google.Providers) != 2 {
+		t.Fatalf("google providers len = %d, want 2", len(cfg.Google.Providers))
+	}
+	if cfg.Google.Providers[0].NormalizedOAuthRef() != first.Ref {
+		t.Fatalf("first provider modified: %#v", cfg.Google.Providers[0])
+	}
+}
+
+func TestTransfer_ProtectsLegacyAntigravityRelinkAndPreviewAcrossUsers(t *testing.T) {
+	store := oauth.NewStore(t.TempDir())
+	first := &oauth.Credential{
+		Ref:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "synccrafts@gmail.com",
+		AccountID:    "aicode-consumers",
+		AccessToken:  "token-first",
+		RefreshToken: "refresh-first",
+		Metadata:     map[string]string{"project_id": "aicode-consumers"},
+	}
+	if err := store.Save(first); err != nil {
+		t.Fatal(err)
+	}
+	second := &oauth.Credential{
+		Ref:          "antigravity-dnvspirit-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "dnvspirit@gmail.com",
+		AccountID:    "222222222222222222222",
+		AccessToken:  "token-second",
+		RefreshToken: "refresh-second",
+		Metadata:     map[string]string{"user_id": "222222222222222222222", "project_id": "aicode-consumers"},
+	}
+	cfg := &config.Config{
+		Global: config.DefaultGlobalConfig(),
+		Google: config.ClientConfig{
+			Mode: config.ClientModeAuto,
+			Providers: []config.Provider{
+				{
+					Name:          first.Ref,
+					AuthType:      config.ProviderAuthTypeOAuth,
+					OAuthProvider: config.OAuthProviderAntigravity,
+					OAuthRef:      first.Ref,
+					OAuthIdentity: "acct:aicode-consumers",
+					Priority:      1,
+				},
+			},
+		},
+	}
+
+	// Cross-ref relink must not rewrite Alice's provider to Bob, even if oldRef exists on disk or is missing.
+	relinkCredentialRef(cfg, store, config.OAuthProviderAntigravity, first.Ref, second)
+	if cfg.Google.Providers[0].NormalizedOAuthRef() != first.Ref {
+		t.Fatalf("relinkCredentialRef rewrote Alice's provider ref to %q", cfg.Google.Providers[0].NormalizedOAuthRef())
+	}
+	relinkCredentialRef(cfg, nil, config.OAuthProviderAntigravity, first.Ref, second)
+	if cfg.Google.Providers[0].NormalizedOAuthRef() != first.Ref {
+		t.Fatalf("relinkCredentialRef without store rewrote legacy project identity ref to %q", cfg.Google.Providers[0].NormalizedOAuthRef())
+	}
+
+	// Empty-identity credential on same ref must not wipe out existing OAuthIdentity.
+	relinkCredentialRef(cfg, store, config.OAuthProviderAntigravity, first.Ref, &oauth.Credential{
+		Ref:      first.Ref,
+		Provider: config.OAuthProviderAntigravity,
+	})
+	if cfg.Google.Providers[0].NormalizedOAuthIdentity() != "acct:aicode-consumers" {
+		t.Fatalf("OAuthIdentity was cleared by empty-identity credential: %q", cfg.Google.Providers[0].NormalizedOAuthIdentity())
+	}
+
+	// Preview must count conflicting credential with same ref as Added rather than Updated.
+	previewCounts := externalProviderChanges(cfg, []oauth.Credential{*first}, []Credential{
+		{
+			Ref:      first.Ref,
+			Provider: string(config.OAuthProviderAntigravity),
+			Email:    "dnvspirit@gmail.com",
+			Metadata: map[string]string{"user_id": "222222222222222222222", "project_id": "aicode-consumers"},
+		},
+	})
+	if previewCounts.Added != 1 || previewCounts.Updated != 0 {
+		t.Fatalf("externalProviderChanges = %+v, want Added:1 Updated:0", previewCounts)
+	}
+}

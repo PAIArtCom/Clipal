@@ -9,7 +9,7 @@ import (
 
 const (
 	claudeOAuthAnthropicVersion        = "2023-06-01"
-	claudeOAuthAppVersion              = "2.1.332"
+	claudeOAuthAppVersion              = "2.1.336"
 	claudeOAuthDefaultEntrypoint       = "sdk-cli"
 	claudeOAuthUserAgent               = "claude-cli/" + claudeOAuthAppVersion + " (external, " + claudeOAuthDefaultEntrypoint + ")"
 	claudeOAuthClientApp               = "claude-code"
@@ -22,8 +22,8 @@ const (
 	claudeOAuthStainlessRuntime        = "node"
 	claudeOAuthStainlessLang           = "js"
 	claudeOAuthStainlessTimeout        = "300"
-	claudeOAuthStainlessPackageVersion = "0.208.0"
-	claudeOAuthStainlessRuntimeVersion = "v26.13.1"
+	claudeOAuthStainlessPackageVersion = "0.128.0"
+	claudeOAuthStainlessRuntimeVersion = "v26.14.0"
 	claudeOAuthStainlessOS             = "MacOS"
 	claudeOAuthStainlessArch           = "arm64"
 	claudeOAuthBillingVersionSalt      = "59cf53e54c78"

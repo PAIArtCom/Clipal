@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,8 +17,8 @@ import (
 )
 
 func TestCodexRefreshMetadataMatchesInstalledRelease(t *testing.T) {
-	if !strings.HasPrefix(defaultCodexUserAgent, "codex_cli_rs/0.172.0 ") {
-		t.Fatalf("defaultCodexUserAgent = %q, want Codex 0.172.0 identity", defaultCodexUserAgent)
+	if !strings.HasPrefix(defaultCodexUserAgent, "codex_cli_rs/0.174.0 ") {
+		t.Fatalf("defaultCodexUserAgent = %q, want Codex 0.174.0 identity", defaultCodexUserAgent)
 	}
 }
 
@@ -248,5 +249,32 @@ func TestNewCodexClient_IgnoresInvalidCallbackPortOverride(t *testing.T) {
 	client := NewCodexClient()
 	if got := client.callbackPort(); got != defaultCodexCallbackPort {
 		t.Fatalf("callbackPort = %d, want %d", got, defaultCodexCallbackPort)
+	}
+}
+
+func TestCodexCredentialFromToken_ExtractsChatGPTUserIDAndPrefersFreshClaims(t *testing.T) {
+	client := &CodexClient{Now: func() time.Time { return time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC) }}
+	accessPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"alice@co.example","sub":"auth0|1","https://api.openai.com/auth":{"chatgpt_account_id":"ws_team","chatgpt_user_id":"user_alice","chatgpt_plan_type":"team"}}`))
+	accessJWT := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + accessPayload + "."
+	cred := client.credentialFromToken(&codexTokenResponse{
+		AccessToken:  accessJWT,
+		RefreshToken: "refresh-1",
+		ExpiresIn:    3600,
+	}, nil)
+	if cred.AccountID != "ws_team" || cred.Metadata["chatgpt_user_id"] != "user_alice" {
+		t.Fatalf("unexpected codex user extraction: account=%q meta=%v", cred.AccountID, cred.Metadata)
+	}
+
+	// If refresh returns an access token for a different user without a new id_token,
+	// fresh access_token user_id must surface instead of hiding behind previous.Metadata["id_token"].
+	otherPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"bob@co.example","sub":"auth0|2","https://api.openai.com/auth":{"chatgpt_account_id":"ws_team","chatgpt_user_id":"user_bob","chatgpt_plan_type":"team"}}`))
+	otherJWT := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + otherPayload + "."
+	cred.Metadata["id_token"] = base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + accessPayload + "."
+	refreshed := client.credentialFromToken(&codexTokenResponse{
+		AccessToken: otherJWT,
+		ExpiresIn:   3600,
+	}, cred)
+	if refreshed.Metadata["chatgpt_user_id"] != "user_bob" {
+		t.Fatalf("expected fresh access_token user_id=user_bob, got %q", refreshed.Metadata["chatgpt_user_id"])
 	}
 }

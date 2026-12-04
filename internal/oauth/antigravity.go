@@ -31,7 +31,7 @@ const (
 	defaultAntigravityFreeTierID         = "free-tier"
 	defaultAntigravityCloudCodeRetry     = defaultGoogleCloudCodeRetryAttempts
 	defaultAntigravityCloudCodeRetryWait = defaultGoogleCloudCodeRetryDelay
-	defaultAntigravityVersionLabel       = "2.35.2"
+	defaultAntigravityVersionLabel       = "2.38.0"
 	defaultAntigravityInfoPlist          = "/Applications/Antigravity.app/Contents/Info.plist"
 )
 
@@ -235,7 +235,6 @@ func (c *AntigravityClient) RepairProject(ctx context.Context, cred *Credential)
 		return nil, err
 	}
 	repaired := cred.Clone()
-	repaired.AccountID = project
 	if repaired.Metadata == nil {
 		repaired.Metadata = map[string]string{}
 	}
@@ -247,6 +246,11 @@ func (c *AntigravityClient) RepairProject(ctx context.Context, cred *Credential)
 	for key, value := range c.projectMetadata(project, tiers, auto) {
 		repaired.Metadata[key] = value
 	}
+	userID := antigravityUserID(repaired)
+	repaired.AccountID = userID
+	if userID != "" {
+		repaired.Metadata["user_id"] = userID
+	}
 	return repaired, nil
 }
 
@@ -256,25 +260,37 @@ func (c *AntigravityClient) exchange(ctx context.Context, form url.Values) (*goo
 
 func (c *AntigravityClient) credentialFromToken(ctx context.Context, token *googleTokenResponse, previous *Credential) (*Credential, error) {
 	now := c.now()
-	email, err := c.fetchUserEmail(ctx, token.AccessToken)
-	if err != nil && strings.TrimSpace(previousValue(previous, func(v *Credential) string { return v.Email })) == "" {
+	userInfo, err := c.fetchUserInfo(ctx, token.AccessToken)
+	idTokenInfo := parseGoogleIDToken(token.IDToken)
+	email := strings.TrimSpace(firstNonEmpty(userInfo.Email, idTokenInfo.Email))
+	userID := strings.TrimSpace(firstNonEmpty(userInfo.ID, idTokenInfo.ID))
+	prevEmail := strings.TrimSpace(previousValue(previous, func(v *Credential) string { return v.Email }))
+	prevUserID := antigravityUserID(previous)
+	if err != nil && prevEmail == "" && prevUserID == "" {
 		return nil, err
 	}
-	if err == nil && previous != nil && strings.TrimSpace(previous.Email) != "" && !strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(previous.Email)) {
-		return nil, fmt.Errorf("antigravity refreshed identity does not match the stored account")
+	if previous != nil {
+		if userID != "" && prevUserID != "" {
+			if !strings.EqualFold(userID, prevUserID) {
+				return nil, fmt.Errorf("antigravity refreshed identity does not match the stored account")
+			}
+		} else if (err == nil || email != "") && prevEmail != "" && !strings.EqualFold(email, prevEmail) {
+			return nil, fmt.Errorf("antigravity refreshed identity does not match the stored account")
+		}
 	}
 	projectID, tiers, autoProject, setupErr := c.resolveProjectID(ctx, token.AccessToken, previous)
 	if setupErr != nil {
 		var setup *AntigravitySetupError
-		identityVerified := err == nil && previous != nil && strings.TrimSpace(email) != "" && strings.EqualFold(strings.TrimSpace(email), strings.TrimSpace(previous.Email))
+		identityVerified := previous != nil && ((userID != "" && prevUserID != "" && strings.EqualFold(userID, prevUserID)) || (err == nil && email != "" && strings.EqualFold(email, prevEmail)))
 		if !identityVerified || !errors.As(setupErr, &setup) {
 			return nil, setupErr
 		}
 		// Existing, verified accounts retain a successful token rotation even when
 		// project setup is blocked. New authorizations remain all-or-nothing.
 	}
-	email = strings.TrimSpace(firstNonEmpty(email, previousValue(previous, func(v *Credential) string { return v.Email })))
-	projectID = strings.TrimSpace(firstNonEmpty(projectID, c.requestedProjectID(previous), previousValue(previous, func(v *Credential) string { return v.AccountID })))
+	email = strings.TrimSpace(firstNonEmpty(email, prevEmail))
+	userID = strings.TrimSpace(firstNonEmpty(userID, prevUserID))
+	projectID = strings.TrimSpace(firstNonEmpty(projectID, c.requestedProjectID(previous), googleCredentialProjectID(previous)))
 
 	// Google commonly omits refresh_token during refresh. Keep the root token
 	// and its serialized compatibility metadata consistent without mutating the response.
@@ -284,10 +300,10 @@ func (c *AntigravityClient) credentialFromToken(ctx context.Context, token *goog
 	}
 	metadata := c.metadataFromToken(&effectiveToken, projectID, tiers, autoProject)
 	cred := &Credential{
-		Ref:          antigravityCredentialRef(email, projectID),
+		Ref:          antigravityCredentialRef(email, userID, projectID),
 		Provider:     config.OAuthProviderAntigravity,
 		Email:        email,
-		AccountID:    projectID,
+		AccountID:    userID,
 		AccessToken:  strings.TrimSpace(token.AccessToken),
 		RefreshToken: strings.TrimSpace(token.RefreshToken),
 		LastRefresh:  now,
@@ -304,7 +320,7 @@ func (c *AntigravityClient) credentialFromToken(ctx context.Context, token *goog
 			cred.Email = previous.Email
 		}
 		if cred.AccountID == "" {
-			cred.AccountID = previous.AccountID
+			cred.AccountID = antigravityUserID(previous)
 		}
 		if cred.RefreshToken == "" {
 			cred.RefreshToken = previous.RefreshToken
@@ -319,16 +335,19 @@ func (c *AntigravityClient) credentialFromToken(ctx context.Context, token *goog
 		}
 	}
 	if cred.Ref == "" {
-		cred.Ref = stableCredentialRef(config.OAuthProviderAntigravity, email, projectID)
+		cred.Ref = antigravityCredentialRef(email, userID, projectID)
 	}
 	if cred.Metadata != nil {
-		cred.Metadata["project_id"] = strings.TrimSpace(firstNonEmpty(cred.AccountID, cred.Metadata["project_id"]))
+		cred.Metadata["project_id"] = strings.TrimSpace(firstNonEmpty(projectID, cred.Metadata["project_id"], googleCredentialProjectID(previous)))
+		if cred.AccountID != "" {
+			cred.Metadata["user_id"] = cred.AccountID
+		}
 	}
 	return cred, setupErr
 }
 
-func (c *AntigravityClient) fetchUserEmail(ctx context.Context, accessToken string) (string, error) {
-	return fetchGoogleUserEmail(ctx, c.httpClient(), c.userInfoURL(), accessToken)
+func (c *AntigravityClient) fetchUserInfo(ctx context.Context, accessToken string) (googleUserInfo, error) {
+	return fetchGoogleUserInfo(ctx, c.httpClient(), c.userInfoURL(), accessToken)
 }
 
 func (c *AntigravityClient) resolveProjectID(ctx context.Context, accessToken string, previous *Credential) (string, antigravityTierMetadata, bool, error) {
@@ -340,13 +359,13 @@ func (c *AntigravityClient) resolveProjectID(ctx context.Context, accessToken st
 		"metadata": antigravityClientMetadata(),
 	})
 	if err != nil {
-		if fallbackProject := credentialMetadataValue(previous, "project_id"); fallbackProject != "" {
+		if fallbackProject := googleCredentialProjectID(previous); fallbackProject != "" {
 			return fallbackProject, antigravityTierMetadataFromCredential(previous), credentialMetadataValue(previous, "auto_project") == "true", nil
 		}
 		return "", antigravityTierMetadata{}, false, fmt.Errorf("load code assist: %w", err)
 	}
 	tiers := extractAntigravityTierMetadata(loadResp)
-	projectID := strings.TrimSpace(firstNonEmpty(extractGoogleProjectID(loadResp), requestedProject, credentialMetadataValue(previous, "project_id")))
+	projectID := strings.TrimSpace(firstNonEmpty(extractGoogleProjectID(loadResp), requestedProject, googleCredentialProjectID(previous)))
 	if projectID != "" {
 		return projectID, tiers, requestedProject == "", nil
 	}
@@ -355,7 +374,7 @@ func (c *AntigravityClient) resolveProjectID(ctx context.Context, accessToken st
 	}
 	projectID, err = c.onboardUser(ctx, accessToken, tiers.onboardTierID())
 	if err != nil {
-		if fallbackProject := credentialMetadataValue(previous, "project_id"); fallbackProject != "" {
+		if fallbackProject := googleCredentialProjectID(previous); fallbackProject != "" {
 			if tiers.isZero() {
 				tiers = antigravityTierMetadataFromCredential(previous)
 			}
@@ -624,14 +643,20 @@ func (c *AntigravityClient) projectMetadata(projectID string, tiers antigravityT
 	return metadata
 }
 
-func antigravityCredentialRef(email string, projectID string) string {
-	if strings.TrimSpace(email) == "" {
-		return stableCredentialRef(config.OAuthProviderAntigravity, "", projectID)
-	}
-	if strings.TrimSpace(projectID) == "" {
+func antigravityCredentialRef(email string, userID string, projectID string) string {
+	if email = strings.TrimSpace(email); email != "" {
+		if projectID = strings.TrimSpace(projectID); projectID != "" {
+			return stableCredentialRef(config.OAuthProviderAntigravity, email+"-"+projectID, "")
+		}
 		return stableCredentialRef(config.OAuthProviderAntigravity, email, "")
 	}
-	return stableCredentialRef(config.OAuthProviderAntigravity, email+"-"+projectID, "")
+	if userID = strings.TrimSpace(userID); userID != "" {
+		if projectID = strings.TrimSpace(projectID); projectID != "" {
+			return stableCredentialRef(config.OAuthProviderAntigravity, userID+"-"+projectID, "")
+		}
+		return stableCredentialRef(config.OAuthProviderAntigravity, userID, "")
+	}
+	return stableCredentialRef(config.OAuthProviderAntigravity, "", projectID)
 }
 
 func antigravityUserAgent() string {
@@ -696,10 +721,7 @@ func (c *AntigravityClient) requestedProjectID(previous *Credential) string {
 		if projectID := credentialMetadataValue(previous, "requested_project_id"); projectID != "" {
 			return projectID
 		}
-		if projectID := credentialMetadataValue(previous, "project_id"); projectID != "" {
-			return projectID
-		}
-		if projectID := strings.TrimSpace(previous.AccountID); projectID != "" {
+		if projectID := googleCredentialProjectID(previous); projectID != "" {
 			return projectID
 		}
 	}

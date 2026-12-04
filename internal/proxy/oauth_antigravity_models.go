@@ -108,7 +108,7 @@ func (cp *ClientProxy) antigravityModelCatalog(ctx context.Context, cred *oauthp
 	identity, _ := json.Marshal(struct {
 		Ref, Token, Project string
 		Environment         *oauthpkg.RequestEnvironment
-	}{cred.Ref, cred.AccessToken, cred.Metadata[geminiOAuthProjectMetadata], cred.Environment})
+	}{cred.Ref, cred.AccessToken, oauthpkg.AntigravityProjectID(cred), cred.Environment})
 	key := fmt.Sprintf("%d:%p:%x", providerIndex, httpClient, sha256.Sum256(identity))
 	now := time.Now()
 	cp.mu.Lock()

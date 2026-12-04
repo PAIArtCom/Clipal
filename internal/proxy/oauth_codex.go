@@ -18,7 +18,7 @@ import (
 
 const (
 	defaultCodexOAuthBaseURL = "https://chatgpt.com/backend-api/codex"
-	codexOAuthVersion        = "0.172.0"
+	codexOAuthVersion        = "0.174.0"
 	codexOAuthUserAgent      = "codex_cli_rs/" + codexOAuthVersion + " (Mac OS 26.5.1; arm64) iTerm.app/3.6.11"
 	codexOAuthOriginator     = "codex_cli_rs"
 )
@@ -41,11 +41,16 @@ var codexOAuthAllowedHeaders = map[string]bool{
 	"tracestate":                             true,
 	"version":                                true,
 	"x-codex-beta-features":                  true,
+	"x-codex-exclude":                        true,
+	"x-codex-exclude-stream-fields":          true,
+	"x-codex-guardian":                       true,
 	"x-codex-installation-id":                true,
 	"x-codex-parent-thread-id":               true,
+	"x-codex-routing-hint":                   true,
 	"x-codex-turn-state":                     true,
 	"x-codex-turn-metadata":                  true,
 	"x-codex-window-id":                      true,
+	"x-codex-ws-stream-request-start-ms":     true,
 	"x-client-request-id":                    true,
 	"x-oai-attestation":                      true,
 	"x-openai-fedramp":                       true,

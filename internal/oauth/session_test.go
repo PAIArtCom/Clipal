@@ -1581,6 +1581,101 @@ func TestHandleCallbackResult_UsesBoundedExchangeTimeout(t *testing.T) {
 	}
 }
 
+func TestCompleteSessionWithCode_InvalidatesAntigravityGeminiUsageCache(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
+	cred := &Credential{
+		Ref:          "antigravity-sean-example-com-project-1",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "sean@example.com",
+		AccountID:    "111111111111111111111",
+		AccessToken:  "access-new",
+		RefreshToken: "refresh-new",
+		ExpiresAt:    now.Add(time.Hour),
+		LastRefresh:  now,
+		Metadata: map[string]string{
+			"user_id":    "111111111111111111111",
+			"project_id": "project-1",
+		},
+	}
+	svc := NewService(dir,
+		WithNowFunc(func() time.Time { return now }),
+		WithProviderClient(&stubProviderClient{
+			provider:     config.OAuthProviderAntigravity,
+			exchangeCred: cred,
+		}),
+	)
+	env, err := NewAccountEnvironment(cred, nil)
+	if err != nil {
+		t.Fatalf("NewAccountEnvironment: %v", err)
+	}
+	profileCred := cred.Clone()
+	profileCred.Environment = env
+	staleKey := geminiUsageCacheKey(config.OAuthProviderAntigravity, cred.Ref, profileCred.EnvironmentProfile().Fingerprint())
+	svc.geminiUsageCache[staleKey] = geminiUsageCacheEntry{
+		fetchedAt: now,
+		details:   &GeminiUsageDetails{},
+	}
+
+	session := &LoginSession{
+		ID:        "session-cache",
+		Provider:  config.OAuthProviderAntigravity,
+		Status:    LoginStatusPending,
+		ExpiresAt: now.Add(5 * time.Minute),
+	}
+	svc.sessions[session.ID] = session
+
+	completed := svc.completeSessionWithCode(context.Background(), session, "code", nil, nil)
+	if completed == nil || completed.Status != LoginStatusCompleted {
+		t.Fatalf("completed = %#v", completed)
+	}
+	if _, exists := svc.geminiUsageCache[staleKey]; exists {
+		t.Fatalf("expected gemini usage cache for %q to be invalidated after login save", cred.Ref)
+	}
+}
+
+func TestRefreshCredential_RejectsConflictingAccountIdentity(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 5, 8, 12, 0, 0, 0, time.UTC)
+	stored := &Credential{
+		Ref:          "codex-alice-co",
+		Provider:     config.OAuthProviderCodex,
+		Email:        "alice@co.example",
+		AccountID:    "ws_team",
+		AccessToken:  "access-alice",
+		RefreshToken: "refresh-alice",
+		ExpiresAt:    now.Add(-time.Minute),
+		Metadata:     map[string]string{"chatgpt_user_id": "user_alice"},
+	}
+	mismatched := &Credential{
+		Ref:          "codex-alice-co",
+		Provider:     config.OAuthProviderCodex,
+		Email:        "bob@co.example",
+		AccountID:    "ws_team",
+		AccessToken:  "access-bob",
+		RefreshToken: "refresh-bob",
+		ExpiresAt:    now.Add(time.Hour),
+		Metadata:     map[string]string{"chatgpt_user_id": "user_bob"},
+	}
+	svc := NewService(dir,
+		WithNowFunc(func() time.Time { return now }),
+		WithProviderClient(&stubProviderClient{
+			provider:    config.OAuthProviderCodex,
+			refreshCred: mismatched,
+		}),
+	)
+	if err := svc.Store().Save(stored); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if _, err := svc.refreshCredential(context.Background(), svc.Store(), stored, nil, false); err == nil {
+		t.Fatalf("expected refreshCredential to reject conflicting refreshed identity")
+	}
+	after, err := svc.Store().Load(config.OAuthProviderCodex, stored.Ref)
+	if err != nil || after.AccessToken != "access-alice" {
+		t.Fatalf("stored credential was overwritten on identity mismatch: %#v err=%v", after, err)
+	}
+}
+
 func testJWT(email string, accountID string) string {
 	header := `{"alg":"none","typ":"JWT"}`
 	payload := fmt.Sprintf(`{"email":"%s","sub":"sub_123","https://api.openai.com/auth":{"chatgpt_account_id":"%s"}}`, email, accountID)

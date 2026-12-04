@@ -52,6 +52,50 @@ func TestAccountEnvironmentPersistsAcrossRefreshRenameAndReopen(t *testing.T) {
 	}
 }
 
+func TestAntigravityAccountsSharingProjectIDUseDistinctDeviceIDs(t *testing.T) {
+	first := &Credential{
+		Provider:  config.OAuthProviderAntigravity,
+		Ref:       "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Email:     "synccrafts@gmail.com",
+		AccountID: "111111111111111111111",
+		Metadata: map[string]string{
+			"user_id":    "111111111111111111111",
+			"project_id": "aicode-consumers",
+		},
+	}
+	second := &Credential{
+		Provider:  config.OAuthProviderAntigravity,
+		Ref:       "antigravity-dnvspirit-gmail-com-aicode-consumers",
+		Email:     "dnvspirit@gmail.com",
+		AccountID: "222222222222222222222",
+		Metadata: map[string]string{
+			"user_id":    "222222222222222222222",
+			"project_id": "aicode-consumers",
+		},
+	}
+	if AccountDeviceID(first) == AccountDeviceID(second) {
+		t.Fatal("Antigravity accounts with distinct user_id share device ID")
+	}
+
+	legacyFirst := &Credential{
+		Provider:  config.OAuthProviderAntigravity,
+		Ref:       "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Email:     "synccrafts@gmail.com",
+		AccountID: "aicode-consumers",
+		Metadata:  map[string]string{"project_id": "aicode-consumers"},
+	}
+	legacySecond := &Credential{
+		Provider:  config.OAuthProviderAntigravity,
+		Ref:       "antigravity-dnvspirit-gmail-com-aicode-consumers",
+		Email:     "dnvspirit@gmail.com",
+		AccountID: "aicode-consumers",
+		Metadata:  map[string]string{"project_id": "aicode-consumers"},
+	}
+	if AccountDeviceID(legacyFirst) == AccountDeviceID(legacySecond) {
+		t.Fatal("legacy Antigravity accounts sharing project_id share device ID")
+	}
+}
+
 func TestNewAccountDefaultsUserChoiceAndDaylightSaving(t *testing.T) {
 	c := &Credential{Provider: config.OAuthProviderCodex, AccountID: "account", Metadata: map[string]string{"country_code": "JP", "timezone": "Asia/Tokyo", "language": "ja-JP"}}
 	e, err := NewAccountEnvironment(c, nil)
@@ -159,6 +203,24 @@ func TestConfiguredRegionAndTokenSaveRemainSerialized(t *testing.T) {
 	saved, err := store.Load(c.Provider, c.Ref)
 	if err != nil || saved.AccessToken != "after" || !reflect.DeepEqual(saved.Environment, configured.Environment) {
 		t.Fatal("concurrent save lost user region")
+	}
+}
+
+func TestAccountDeviceID_IsolatesSharedCodexWorkspaceAndClaudeOrg(t *testing.T) {
+	codexLegacy := &Credential{Provider: config.OAuthProviderCodex, Ref: "a", AccountID: "acct_123"}
+	if got, want := AccountDeviceID(codexLegacy), AccountDeviceID(&Credential{Provider: config.OAuthProviderCodex, Ref: "b", AccountID: "acct_123"}); got != want {
+		t.Fatalf("expected legacy Codex device ID without chatgpt_user_id to remain stable: %q != %q", got, want)
+	}
+	codexAlice := &Credential{Provider: config.OAuthProviderCodex, Ref: "a", AccountID: "ws_team", Metadata: map[string]string{"chatgpt_user_id": "user_alice"}}
+	codexBob := &Credential{Provider: config.OAuthProviderCodex, Ref: "b", AccountID: "ws_team", Metadata: map[string]string{"chatgpt_user_id": "user_bob"}}
+	if AccountDeviceID(codexAlice) == AccountDeviceID(codexBob) {
+		t.Fatalf("expected distinct Codex device IDs across shared workspace users")
+	}
+
+	claudeAlice := &Credential{Provider: config.OAuthProviderClaude, Ref: "a", Email: "alice@co.example", Metadata: map[string]string{"organization_id": "org_shared"}}
+	claudeBob := &Credential{Provider: config.OAuthProviderClaude, Ref: "b", Email: "bob@co.example", Metadata: map[string]string{"organization_id": "org_shared"}}
+	if AccountDeviceID(claudeAlice) == AccountDeviceID(claudeBob) {
+		t.Fatalf("expected distinct Claude device IDs across shared org users")
 	}
 }
 

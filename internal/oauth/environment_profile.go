@@ -92,11 +92,15 @@ func (c *Credential) AccountIdentity() AccountIdentity {
 	case strings.HasPrefix(key, "ref:"):
 		source = "ref"
 	}
+	accountID := strings.TrimSpace(c.AccountID)
+	if normalizeProvider(c.Provider) == config.OAuthProviderAntigravity {
+		accountID = antigravityUserID(c)
+	}
 	return AccountIdentity{
 		Provider:       normalizeProvider(c.Provider),
 		Key:            key,
 		Source:         source,
-		AccountID:      strings.TrimSpace(c.AccountID),
+		AccountID:      accountID,
 		OrganizationID: credentialMetadataValue(c, "organization_id"),
 		Email:          strings.TrimSpace(c.Email),
 	}

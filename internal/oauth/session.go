@@ -480,6 +480,9 @@ func (s *Service) refreshCredential(ctx context.Context, store *Store, cred *Cre
 		}
 		return nil, err
 	}
+	if accountIdentityConflict(cred, refreshed) {
+		return nil, fmt.Errorf("refreshed OAuth identity does not match the stored account")
+	}
 	if err := store.Save(refreshed); err != nil {
 		return nil, err
 	}
@@ -760,6 +763,9 @@ func (s *Service) completeSessionWithCode(ctx context.Context, sessionSnapshot *
 	}
 	if err := s.store.Save(cred); err != nil {
 		return s.finishSessionWithError(sessionSnapshot.ID, err.Error(), callback)
+	}
+	if cred.Provider == config.OAuthProviderAntigravity {
+		s.invalidateGeminiUsageCache(cred.Ref)
 	}
 
 	return s.finalizeSession(sessionSnapshot.ID, callback, func(session *LoginSession) {

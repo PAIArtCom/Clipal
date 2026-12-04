@@ -436,6 +436,129 @@ func TestStoreListAndSave_SkipUnreadableJSONFiles(t *testing.T) {
 	}
 }
 
+func TestStoreSave_KeepsSeparateAntigravityAccountsSharingProjectID(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	first := &Credential{
+		Ref:          "antigravity-synccrafts-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "synccrafts@gmail.com",
+		AccountID:    "aicode-consumers",
+		AccessToken:  "access-first",
+		RefreshToken: "refresh-first",
+		Metadata: map[string]string{
+			"project_id": "aicode-consumers",
+		},
+	}
+	if err := store.Save(first); err != nil {
+		t.Fatalf("Save first: %v", err)
+	}
+
+	second := &Credential{
+		Ref:          "antigravity-dnvspirit-gmail-com-aicode-consumers",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "dnvspirit@gmail.com",
+		AccountID:    "222222222222222222222",
+		AccessToken:  "access-second",
+		RefreshToken: "refresh-second",
+		Metadata: map[string]string{
+			"user_id":    "222222222222222222222",
+			"project_id": "aicode-consumers",
+		},
+	}
+	if err := store.Save(second); err != nil {
+		t.Fatalf("Save second: %v", err)
+	}
+	if second.Ref == first.Ref {
+		t.Fatalf("second credential overwrote first ref %q", first.Ref)
+	}
+
+	accounts, err := store.List(config.OAuthProviderAntigravity)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(accounts) != 2 {
+		t.Fatalf("accounts len = %d, want 2", len(accounts))
+	}
+	loadedFirst, err := store.Load(config.OAuthProviderAntigravity, first.Ref)
+	if err != nil || loadedFirst.Email != "synccrafts@gmail.com" || loadedFirst.AccessToken != "access-first" {
+		t.Fatalf("first credential was altered: %#v err=%v", loadedFirst, err)
+	}
+	loadedSecond, err := store.Load(config.OAuthProviderAntigravity, second.Ref)
+	if err != nil || loadedSecond.Email != "dnvspirit@gmail.com" || loadedSecond.AccessToken != "access-second" {
+		t.Fatalf("second credential mismatch: %#v err=%v", loadedSecond, err)
+	}
+}
+
+func TestStoreSave_KeepsSeparateCodexAccountsSharingWorkspaceAndRejectsWeakTieAmbiguity(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(dir)
+
+	alice := &Credential{
+		Ref:          "codex-alice-co",
+		Provider:     config.OAuthProviderCodex,
+		Email:        "alice@co.example",
+		AccountID:    "ws_shared",
+		AccessToken:  "access-alice",
+		RefreshToken: "refresh-alice",
+		Metadata:     map[string]string{"chatgpt_user_id": "user_alice"},
+	}
+	bob := &Credential{
+		Ref:          "codex-bob-co",
+		Provider:     config.OAuthProviderCodex,
+		Email:        "bob@co.example",
+		AccountID:    "ws_shared",
+		AccessToken:  "access-bob",
+		RefreshToken: "refresh-bob",
+		Metadata:     map[string]string{"chatgpt_user_id": "user_bob"},
+	}
+	if err := store.Save(alice); err != nil {
+		t.Fatalf("Save alice: %v", err)
+	}
+	if err := store.Save(bob); err != nil {
+		t.Fatalf("Save bob: %v", err)
+	}
+	if alice.Ref == bob.Ref {
+		t.Fatalf("expected distinct refs for workspace members, got %q", alice.Ref)
+	}
+	codexAccounts, err := store.List(config.OAuthProviderCodex)
+	if err != nil || len(codexAccounts) != 2 {
+		t.Fatalf("codex accounts len=%d err=%v, want 2", len(codexAccounts), err)
+	}
+
+	// Weak-tie ambiguity must remain ambiguous even when a third entry wins storedCredentialLess ordering.
+	for i, suffix := range []string{"user-1", "user-2", "user-3"} {
+		if err := store.Save(&Credential{
+			Ref:          "antigravity-shared-" + suffix,
+			Provider:     config.OAuthProviderAntigravity,
+			Email:        "shared@example.com",
+			AccountID:    suffix,
+			AccessToken:  "tok-" + suffix,
+			RefreshToken: "ref-" + suffix,
+			Metadata:     map[string]string{"user_id": suffix, "project_id": "aicode-consumers"},
+			LastRefresh:  time.Date(2026, 5, 8, 12, i, 0, 0, time.UTC),
+		}); err != nil {
+			t.Fatalf("Save %s: %v", suffix, err)
+		}
+	}
+	weakIncoming := &Credential{
+		Ref:          "antigravity-shared-incoming",
+		Provider:     config.OAuthProviderAntigravity,
+		Email:        "shared@example.com",
+		AccessToken:  "tok-incoming",
+		RefreshToken: "ref-incoming",
+		Metadata:     map[string]string{"project_id": "aicode-consumers"},
+	}
+	if err := store.Save(weakIncoming); err != nil {
+		t.Fatalf("Save weakIncoming: %v", err)
+	}
+	antigravityAccounts, err := store.List(config.OAuthProviderAntigravity)
+	if err != nil || len(antigravityAccounts) != 4 {
+		t.Fatalf("expected weak-tie incoming cred to create a 4th file instead of overwriting, got %d err=%v", len(antigravityAccounts), err)
+	}
+}
+
 func writeCredentialFile(path string, cred *Credential) error {
 	data, err := json.MarshalIndent(cred, "", "  ")
 	if err != nil {

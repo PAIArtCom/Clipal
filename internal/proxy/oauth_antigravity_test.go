@@ -13,8 +13,8 @@ import (
 )
 
 func TestAntigravityOAuthFallbackVersionMatchesCurrentRelease(t *testing.T) {
-	if antigravityOAuthFallbackVersion != "2.35.2" {
-		t.Fatalf("antigravityOAuthFallbackVersion = %q, want 2.35.2", antigravityOAuthFallbackVersion)
+	if antigravityOAuthFallbackVersion != "2.38.0" {
+		t.Fatalf("antigravityOAuthFallbackVersion = %q, want 2.38.0", antigravityOAuthFallbackVersion)
 	}
 }
 
@@ -304,5 +304,49 @@ func TestBuildAntigravityOAuthRequestRejectsUnsupportedCapability(t *testing.T) 
 	}
 	if got, want := err.Error(), "antigravity oauth does not support"; !strings.Contains(got, want) {
 		t.Fatalf("error = %q, want %q", got, want)
+	}
+}
+
+func TestCreateProxyRequest_AntigravityOAuthLegacyAccountIDProjectFallback(t *testing.T) {
+	dir := t.TempDir()
+	svc := oauthpkg.NewService(dir)
+	if err := svc.Store().Save(&oauthpkg.Credential{
+		Ref:         "antigravity-legacy-ref",
+		Provider:    config.OAuthProviderAntigravity,
+		Email:       "synccrafts@gmail.com",
+		AccountID:   "aicode-consumers",
+		AccessToken: "access-1",
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	cp := newClientProxy(ClientGoogle, config.ClientModeAuto, "", []config.Provider{
+		{
+			Name:          "antigravity-oauth",
+			AuthType:      config.ProviderAuthTypeOAuth,
+			OAuthProvider: config.OAuthProviderAntigravity,
+			OAuthRef:      "antigravity-legacy-ref",
+			Priority:      1,
+		},
+	}, time.Hour, 0, testResponseHeaderTimeout, circuitBreakerConfig{})
+	cp.oauth = svc
+
+	body := []byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	original := httptest.NewRequest(http.MethodPost, "http://proxy/clipal/v1beta/models/gemini-3.1-pro:generateContent", bytes.NewReader(body))
+	original = withRequestContext(original, RequestContext{
+		ClientType:     ClientGoogle,
+		Family:         ProtocolFamilyGemini,
+		Capability:     CapabilityGeminiGenerateContent,
+		UpstreamPath:   "/v1beta/models/gemini-3.1-pro:generateContent",
+		UnifiedIngress: true,
+	})
+
+	proxyReq, err := cp.createProxyRequest(original, cp.providers[0], "", "/v1beta/models/gemini-3.1-pro:generateContent", body)
+	if err != nil {
+		t.Fatalf("createProxyRequest: %v", err)
+	}
+	root := decodeRequestBodyMap(t, proxyReq)
+	if got := root["project"]; got != "aicode-consumers" {
+		t.Fatalf("root.project = %v, want aicode-consumers", got)
 	}
 }

@@ -111,17 +111,21 @@ func (s *Store) findMatchingAccount(cred *Credential) (*Credential, string, []st
 		if score == credentialMatchNone {
 			continue
 		}
-		if bestIndex == -1 || score > bestScore || (score == bestScore && storedCredentialLess(entries[bestIndex], entries[i])) {
+		if bestIndex == -1 || score > bestScore {
 			bestIndex = i
 			bestScore = score
 			bestKey = canonicalAccountIdentityKey(&entries[i].cred)
 			ambiguousWeakMatch = false
 			continue
 		}
-		if score == bestScore && isWeakIdentityOnlyMatch(score) {
+		if score == bestScore {
 			candidateKey := canonicalAccountIdentityKey(&entries[i].cred)
-			if bestKey == "" || candidateKey == "" || candidateKey != bestKey {
+			if isWeakIdentityOnlyMatch(score) && (bestKey == "" || candidateKey == "" || candidateKey != bestKey) {
 				ambiguousWeakMatch = true
+			}
+			if storedCredentialLess(entries[bestIndex], entries[i]) {
+				bestIndex = i
+				bestKey = candidateKey
 			}
 		}
 	}
@@ -396,11 +400,21 @@ func credentialRefDisambiguators(cred *Credential) []string {
 	if cred == nil {
 		return nil
 	}
-	candidates := []string{
-		normalizeIdentityString(cred.AccountID),
-		normalizeIdentityString(googleCredentialProjectID(cred)),
-		normalizeIdentityString(credentialMetadataValue(cred, "organization_id")),
-		normalizeEmailIdentity(cred.Email),
+	var candidates []string
+	if normalizeProvider(cred.Provider) == config.OAuthProviderAntigravity {
+		candidates = []string{
+			antigravityUserID(cred),
+			normalizeEmailIdentity(cred.Email),
+			normalizeIdentityString(googleCredentialProjectID(cred)),
+		}
+	} else {
+		candidates = []string{
+			normalizeIdentityString(cred.AccountID),
+			codexUserID(cred),
+			normalizeIdentityString(googleCredentialProjectID(cred)),
+			normalizeIdentityString(credentialMetadataValue(cred, "organization_id")),
+			normalizeEmailIdentity(cred.Email),
+		}
 	}
 	out := make([]string, 0, len(candidates))
 	seen := make(map[string]struct{}, len(candidates))

@@ -285,6 +285,9 @@ func sameOAuthImportCandidate(a *oauthpkg.Credential, b *oauthpkg.Credential) bo
 	if a.Provider != b.Provider {
 		return false
 	}
+	if oauthpkg.AccountIdentityConflict(a, b) {
+		return false
+	}
 	if ref := strings.TrimSpace(a.Ref); ref != "" && ref == strings.TrimSpace(b.Ref) {
 		return true
 	}

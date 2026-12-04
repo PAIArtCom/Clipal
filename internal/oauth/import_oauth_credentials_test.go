@@ -372,8 +372,30 @@ func TestParseOAuthImportRejectsGeminiAndAcceptsAntigravity(t *testing.T) {
 			if !errors.Is(err, ErrCLIProxyAPIUnsupportedType) {
 				t.Fatalf("retired import error=%v", err)
 			}
-		} else if err != nil || cred.Provider != config.OAuthProviderAntigravity || cred.AccountID != "project-123" {
+		} else if err != nil || cred.Provider != config.OAuthProviderAntigravity || cred.AccountID != "" || cred.Metadata["project_id"] != "project-123" {
 			t.Fatalf("antigravity import=%#v error=%v", cred, err)
 		}
+	}
+
+	idPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"109876543210987654321","email":"test@example.com"}`))
+	idToken := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + idPayload + "."
+	cred, err := ParseCLIProxyAPICredential([]byte(`{"type":"antigravity","email":"test@example.com","project_id":"project-123","access_token":"access","refresh_token":"refresh","id_token":"` + idToken + `"}`))
+	if err != nil {
+		t.Fatalf("ParseCLIProxyAPICredential with id_token: %v", err)
+	}
+	if cred.AccountID != "109876543210987654321" || cred.Metadata["user_id"] != "109876543210987654321" || cred.Metadata["project_id"] != "project-123" {
+		t.Fatalf("unexpected imported antigravity identity/project: %#v", cred)
+	}
+
+	// Native Codex auth.json and CLIProxyAPI JSON must extract chatgpt_user_id from JWTs.
+	codexAuthPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"email":"alice@co.example","sub":"sub_1","https://api.openai.com/auth":{"chatgpt_account_id":"ws_team","chatgpt_user_id":"user_alice","chatgpt_plan_type":"team"}}`))
+	codexAuthJWT := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + codexAuthPayload + "."
+	nativeCodex, err := ParseCodexNativeAuthCredential([]byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"` + codexAuthJWT + `","refresh_token":"refresh-1","account_id":"ws_team"}}`))
+	if err != nil || nativeCodex.Metadata["chatgpt_user_id"] != "user_alice" {
+		t.Fatalf("native codex chatgpt_user_id = %v err=%v, want user_alice", nativeCodex, err)
+	}
+	cliproxyCodex, err := ParseCLIProxyAPICredential([]byte(`{"type":"codex","email":"alice@co.example","account_id":"ws_team","access_token":"` + codexAuthJWT + `","refresh_token":"refresh-1"}`))
+	if err != nil || cliproxyCodex.Metadata["chatgpt_user_id"] != "user_alice" {
+		t.Fatalf("cliproxy codex chatgpt_user_id = %v err=%v, want user_alice", cliproxyCodex, err)
 	}
 }
