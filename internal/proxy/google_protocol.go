@@ -6,8 +6,6 @@ import (
 	"strings"
 )
 
-const geminiOAuthProjectMetadata = "project_id"
-
 func geminiModelFromPath(path string) (string, error) {
 	path = normalizeUpstreamPath(path)
 	modelPrefix := ""
