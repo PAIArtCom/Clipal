@@ -409,10 +409,11 @@ func TestCalculateClaudeCostMicros_FastMultiplierUsesModelPremium(t *testing.T) 
 	}{
 		// Opus 4.6 has no catalog multiplier and uses the 6x fallback.
 		{model: "claude-opus-4-6", want: 30_000},
-		// Opus 4.8 and 5.5 carry fast_mode_uplift_multiplier=2 in the catalog.
-		{model: "claude-opus-4-8", want: 10_000},
+		// Opus 5 and 5.5 carry fast_mode_uplift_multiplier=2 in the catalog.
+		{model: "claude-opus-5", want: 10_000},
 		{model: "claude-opus-5-5", want: 8_000},
-		// Models without a fast-mode premium keep their base rates.
+		// Models without a fast-mode multiplier in the catalog (including Opus 4.8 after retirement) keep their base rates.
+		{model: "claude-opus-4-8", want: 5_000},
 		{model: "claude-sonnet-4-6", want: 3_000},
 	}
 	for _, tc := range tests {

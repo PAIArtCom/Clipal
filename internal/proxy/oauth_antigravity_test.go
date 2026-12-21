@@ -13,8 +13,8 @@ import (
 )
 
 func TestAntigravityOAuthFallbackVersionMatchesCurrentRelease(t *testing.T) {
-	if antigravityOAuthFallbackVersion != "2.38.0" {
-		t.Fatalf("antigravityOAuthFallbackVersion = %q, want 2.38.0", antigravityOAuthFallbackVersion)
+	if antigravityOAuthFallbackVersion != "2.42.0" {
+		t.Fatalf("antigravityOAuthFallbackVersion = %q, want 2.42.0", antigravityOAuthFallbackVersion)
 	}
 }
 

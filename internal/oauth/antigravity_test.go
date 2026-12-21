@@ -18,8 +18,8 @@ import (
 const testAntigravityRedirectURI = "http://127.0.0.1:9876/oauth2callback"
 
 func TestAntigravityFallbackVersionMatchesCurrentRelease(t *testing.T) {
-	if defaultAntigravityVersionLabel != "2.38.0" {
-		t.Fatalf("defaultAntigravityVersionLabel = %q, want 2.38.0", defaultAntigravityVersionLabel)
+	if defaultAntigravityVersionLabel != "2.42.0" {
+		t.Fatalf("defaultAntigravityVersionLabel = %q, want 2.42.0", defaultAntigravityVersionLabel)
 	}
 }
 

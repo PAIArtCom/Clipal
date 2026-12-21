@@ -31,7 +31,7 @@ const (
 	defaultAntigravityFreeTierID         = "free-tier"
 	defaultAntigravityCloudCodeRetry     = defaultGoogleCloudCodeRetryAttempts
 	defaultAntigravityCloudCodeRetryWait = defaultGoogleCloudCodeRetryDelay
-	defaultAntigravityVersionLabel       = "2.38.0"
+	defaultAntigravityVersionLabel       = "2.42.0"
 	defaultAntigravityInfoPlist          = "/Applications/Antigravity.app/Contents/Info.plist"
 )
 
