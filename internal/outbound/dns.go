@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -254,7 +255,7 @@ func (t *transport) route(req *http.Request) (*routeTransport, error) {
 	if t.proxy != nil {
 		proxy, err = t.proxy(req)
 		if err != nil {
-			return nil, fmt.Errorf("account proxy policy failed")
+			return nil, fmt.Errorf("account proxy policy failed: %w", redactProxyError(err))
 		}
 	}
 	key := "direct"
@@ -396,6 +397,16 @@ func (r *resolver) queryUncached(ctx context.Context, host string) (answer, erro
 		return answer{}, fmt.Errorf("cloudflare and google account DoH both failed: cloudflare: %v; google: %w", primaryErr, err)
 	}
 	return ips, nil
+}
+
+var proxyURLUserinfoRE = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@`)
+
+func redactProxyError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := proxyURLUserinfoRE.ReplaceAllString(err.Error(), "${1}[redacted]@")
+	return fmt.Errorf("%s", msg)
 }
 
 func (r *resolver) closeIdleConnections() {

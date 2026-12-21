@@ -7,9 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
-const darwinLaunchdLabel = "com.lansespirit.clipal"
+const (
+	darwinLaunchdLabel          = "com.lansespirit.clipal"
+	darwinLaunchdBootstrapTries = 24
+	darwinLaunchdKickstartTries = 10
+	darwinLaunchdRetryDelay     = 250 * time.Millisecond
+)
 
 type darwinManager struct{}
 
@@ -56,11 +62,16 @@ func (darwinManager) Plan(action Action, opts Options) (*Plan, error) {
 		plan.Writes = append(plan.Writes, FileWrite{Path: plistPath, Content: []byte(content), Perm: 0o644})
 		if opts.Force {
 			plan.Commands = append(plan.Commands, Command{Path: "launchctl", Args: []string{"bootout", target, plistPath}, IgnoreError: true})
+			plan.Commands = append(plan.Commands,
+				Command{Path: "launchctl", Args: []string{"bootstrap", target, plistPath}, Retries: darwinLaunchdBootstrapTries, RetryDelay: darwinLaunchdRetryDelay},
+				Command{Path: "launchctl", Args: []string{"kickstart", serviceID}, Retries: darwinLaunchdKickstartTries, RetryDelay: darwinLaunchdRetryDelay},
+			)
+		} else {
+			plan.Commands = append(plan.Commands,
+				Command{Path: "launchctl", Args: []string{"bootstrap", target, plistPath}},
+				Command{Path: "launchctl", Args: []string{"kickstart", serviceID}},
+			)
 		}
-		plan.Commands = append(plan.Commands,
-			Command{Path: "launchctl", Args: []string{"bootstrap", target, plistPath}},
-			Command{Path: "launchctl", Args: []string{"kickstart", "-k", serviceID}},
-		)
 	case ActionUninstall:
 		plan.Commands = append(plan.Commands, Command{Path: "launchctl", Args: []string{"bootout", target, plistPath}, IgnoreError: true})
 		plan.Removes = append(plan.Removes, plistPath)
@@ -72,9 +83,12 @@ func (darwinManager) Plan(action Action, opts Options) (*Plan, error) {
 	case ActionStop:
 		plan.Commands = append(plan.Commands, Command{Path: "launchctl", Args: []string{"bootout", target, plistPath}, IgnoreError: true})
 	case ActionRestart:
+		// Full bootout + bootstrap clears launchd's cached LWCR/cdhash so restarting
+		// after an in-place binary upgrade does not fail with OS_REASON_CODESIGNING.
 		plan.Commands = append(plan.Commands,
-			Command{Path: "launchctl", Args: []string{"bootstrap", target, plistPath}, IgnoreError: true},
-			Command{Path: "launchctl", Args: []string{"kickstart", "-k", serviceID}},
+			Command{Path: "launchctl", Args: []string{"bootout", target, plistPath}, IgnoreError: true},
+			Command{Path: "launchctl", Args: []string{"bootstrap", target, plistPath}, Retries: darwinLaunchdBootstrapTries, RetryDelay: darwinLaunchdRetryDelay},
+			Command{Path: "launchctl", Args: []string{"kickstart", serviceID}, Retries: darwinLaunchdKickstartTries, RetryDelay: darwinLaunchdRetryDelay},
 		)
 	case ActionStatus:
 		plan.Commands = append(plan.Commands, Command{Path: "launchctl", Args: []string{"print", serviceID}})

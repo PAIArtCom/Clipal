@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 )
 
 type Plan struct {
@@ -39,6 +40,8 @@ type Command struct {
 	Path        string
 	Args        []string
 	IgnoreError bool
+	Retries     int
+	RetryDelay  time.Duration
 }
 
 func ExecutePlan(ctx context.Context, plan *Plan, dryRun bool) (string, error) {
@@ -144,12 +147,11 @@ func ExecutePlan(ctx context.Context, plan *Plan, dryRun bool) (string, error) {
 			fmt.Fprintf(&out, "%s %s\n", c.Path, joinArgs(c.Args))
 			continue
 		}
-		cmd := exec.CommandContext(ctx, c.Path, c.Args...)
-
 		// On Windows, prefer inheriting the parent console handles so tools like
 		// schtasks.exe can render localized output correctly (avoids mojibake
 		// caused by capturing + re-printing bytes in a different code page).
 		if runtime.GOOS == "windows" {
+			cmd := exec.CommandContext(ctx, c.Path, c.Args...)
 			cmd.Stdout = os.Stdout
 			cmd.Stderr = os.Stderr
 			cmd.Stdin = os.Stdin
@@ -159,7 +161,7 @@ func ExecutePlan(ctx context.Context, plan *Plan, dryRun bool) (string, error) {
 			continue
 		}
 
-		b, err := cmd.CombinedOutput()
+		b, err := runCommandWithRetries(ctx, c)
 		// If the caller marked this command as best-effort, suppress both its error
 		// and any emitted output. Tools like launchctl may print scary messages for
 		// idempotent operations (e.g., bootstrap when already loaded) even though
@@ -179,6 +181,45 @@ func ExecutePlan(ctx context.Context, plan *Plan, dryRun bool) (string, error) {
 	}
 
 	return out.String(), nil
+}
+
+func runCommandWithRetries(ctx context.Context, c Command) ([]byte, error) {
+	attempts := 1 + c.Retries
+	if attempts < 1 {
+		attempts = 1
+	}
+	delay := c.RetryDelay
+	if delay <= 0 {
+		delay = 250 * time.Millisecond
+	}
+
+	var (
+		b   []byte
+		err error
+	)
+	for attempt := 0; attempt < attempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				if err != nil {
+					return b, err
+				}
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		cmd := exec.CommandContext(ctx, c.Path, c.Args...)
+		b, err = cmd.CombinedOutput()
+		if err == nil {
+			return b, nil
+		}
+		if c.IgnoreError {
+			return b, err
+		}
+	}
+	return b, err
 }
 
 func joinArgs(args []string) string {

@@ -79,4 +79,40 @@ func TestDarwinManagerPlan_InstallAndStatus(t *testing.T) {
 	if len(statusPlan.Commands) != 1 || statusPlan.Commands[0].Args[0] != "print" {
 		t.Fatalf("status commands = %#v", statusPlan.Commands)
 	}
+
+	restartPlan, err := manager.Plan(ActionRestart, opts)
+	if err != nil {
+		t.Fatalf("Plan restart: %v", err)
+	}
+	if len(restartPlan.Commands) != 3 {
+		t.Fatalf("restart commands = %#v, want bootout + bootstrap + kickstart", restartPlan.Commands)
+	}
+	if restartPlan.Commands[0].Args[0] != "bootout" || !restartPlan.Commands[0].IgnoreError {
+		t.Fatalf("restart first command = %#v, want best-effort bootout", restartPlan.Commands[0])
+	}
+	if restartPlan.Commands[1].Args[0] != "bootstrap" || restartPlan.Commands[1].Retries == 0 {
+		t.Fatalf("restart second command = %#v, want retried bootstrap", restartPlan.Commands[1])
+	}
+	if restartPlan.Commands[2].Args[0] != "kickstart" {
+		t.Fatalf("restart third command = %#v, want kickstart", restartPlan.Commands[2])
+	}
+	for _, arg := range restartPlan.Commands[2].Args {
+		if arg == "-k" {
+			t.Fatalf("restart kickstart should not pass -k after bootstrap: %#v", restartPlan.Commands[2].Args)
+		}
+	}
+
+	forceOpts := opts
+	forceOpts.Force = true
+	forceInstallPlan, err := manager.Plan(ActionInstall, forceOpts)
+	if err != nil {
+		t.Fatalf("Plan install --force: %v", err)
+	}
+	if len(forceInstallPlan.Commands) != 3 ||
+		forceInstallPlan.Commands[0].Args[0] != "bootout" ||
+		forceInstallPlan.Commands[1].Args[0] != "bootstrap" ||
+		forceInstallPlan.Commands[1].Retries == 0 ||
+		forceInstallPlan.Commands[2].Args[0] != "kickstart" {
+		t.Fatalf("force install commands = %#v", forceInstallPlan.Commands)
+	}
 }

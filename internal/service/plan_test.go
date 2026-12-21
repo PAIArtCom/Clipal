@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExecutePlanDryRun(t *testing.T) {
@@ -56,5 +59,27 @@ func TestShellEscape(t *testing.T) {
 				t.Fatalf("shellEscape(%q) = %q, want %q", tt.input, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestRunCommandWithRetries(t *testing.T) {
+	t.Parallel()
+
+	marker := filepath.Join(t.TempDir(), "attempt")
+	script := `if [ -f "$1" ]; then echo ok; exit 0; fi; touch "$1"; echo transient >&2; exit 1`
+	out, err := runCommandWithRetries(context.Background(), Command{
+		Path:       "sh",
+		Args:       []string{"-c", script, "sh", marker},
+		Retries:    2,
+		RetryDelay: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected retry success, got err=%v out=%q", err, string(out))
+	}
+	if strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("output = %q, want ok", string(out))
+	}
+	if _, statErr := os.Stat(marker); statErr != nil {
+		t.Fatalf("marker file missing: %v", statErr)
 	}
 }

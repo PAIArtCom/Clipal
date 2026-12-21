@@ -565,3 +565,33 @@ func TestDoHFailureDoesNotFallBackToSystemDNS(t *testing.T) {
 		}
 	}
 }
+
+func TestAccountProxyPolicyErrorPreservesCauseAndRedactsCredentials(t *testing.T) {
+	base := &http.Client{Transport: &http.Transport{
+		Proxy: func(*http.Request) (*url.URL, error) {
+			return nil, &url.Error{Op: "parse", URL: "http://alice:secret@proxy.example:8080", Err: context.DeadlineExceeded}
+		},
+	}}
+	client, err := WithDNS(base, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.com/", nil)
+	_, err = client.Do(req)
+	if err == nil {
+		t.Fatal("expected proxy policy error")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "account proxy policy failed:") {
+		t.Fatalf("missing prefix: %s", msg)
+	}
+	if !strings.Contains(msg, "context deadline exceeded") {
+		t.Fatalf("missing underlying cause: %s", msg)
+	}
+	if strings.Contains(msg, "alice:secret") || strings.Contains(msg, "secret") {
+		t.Fatalf("proxy credentials leaked: %s", msg)
+	}
+	if !strings.Contains(msg, "http://[redacted]@proxy.example:8080") {
+		t.Fatalf("expected redacted proxy URL in error: %s", msg)
+	}
+}

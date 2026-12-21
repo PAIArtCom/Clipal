@@ -137,6 +137,13 @@ func runService(args []string) {
 		return
 	}
 
+	var prevPID int
+	if !opts.DryRun && action == service.ActionRestart {
+		if st, _, stErr := service.GetStatus(ctx, opts); stErr == nil && st.Running && st.PID > 0 {
+			prevPID = st.PID
+		}
+	}
+
 	out, err := service.ExecutePlan(ctx, plan, opts.DryRun)
 	if err != nil {
 		if out != "" {
@@ -154,7 +161,7 @@ func runService(args []string) {
 	// process behind. Do not report success while the manager has already
 	// stopped it (for example because config validation or port binding failed).
 	if !opts.DryRun && (action == service.ActionInstall || action == service.ActionStart || action == service.ActionRestart) {
-		if err := waitForServiceReady(ctx, opts); err != nil {
+		if err := waitForServiceReady(ctx, opts, prevPID); err != nil {
 			fmt.Fprintf(os.Stderr, "clipal service %s failed: %v\n", action, err)
 			os.Exit(1)
 		}
@@ -172,30 +179,126 @@ func validateServiceConfig(configDir string) error {
 	return nil
 }
 
-func waitForServiceReady(ctx context.Context, opts service.Options) error {
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+const (
+	serviceReadyPollInterval  = 250 * time.Millisecond
+	serviceReadyProbeTimeout  = 2 * time.Second
+	serviceReadyDefaultBudget = 15 * time.Second
+)
+
+type serviceReadyDeps struct {
+	getStatus    func(context.Context, service.Options) (service.Status, string, error)
+	checkHealth  func(context.Context, []string) healthStatus
+	pollInterval time.Duration
+}
+
+func waitForServiceReady(ctx context.Context, opts service.Options, prevPID int) error {
 	cfg, err := config.Load(opts.ConfigDir)
 	if err != nil {
 		return fmt.Errorf("failed to load configuration: %w", err)
 	}
+	return waitForServiceReadyWithDeps(ctx, opts, healthCandidateURLs(cfg.Global.ListenAddr, cfg.Global.Port), prevPID, serviceReadyDeps{
+		getStatus:    service.GetStatus,
+		checkHealth:  checkHealth,
+		pollInterval: serviceReadyPollInterval,
+	})
+}
+
+func waitForServiceReadyWithDeps(ctx context.Context, opts service.Options, urls []string, prevPID int, deps serviceReadyDeps) error {
+	checkCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithTimeout(ctx, serviceReadyDefaultBudget)
+		defer cancel()
+	}
+	poll := deps.pollInterval
+	if poll <= 0 {
+		poll = serviceReadyPollInterval
+	}
+
+	var (
+		hasStatus     bool
+		lastStatus    service.Status
+		lastStatusErr error
+		hasHealth     bool
+		lastHealth    healthStatus
+	)
+
 	for {
-		st, _, err := service.GetStatus(checkCtx, opts)
+		st, _, err := deps.getStatus(checkCtx, opts)
 		if err != nil {
-			return fmt.Errorf("could not verify that the service is running: %w", err)
-		}
-		if st.Running {
-			health := checkHealth(checkCtx, healthCandidateURLs(cfg.Global.ListenAddr, cfg.Global.Port))
-			if health.OK {
-				return nil
+			lastStatusErr = err
+		} else {
+			hasStatus = true
+			lastStatus = st
+			lastStatusErr = nil
+			pidReplaced := prevPID <= 0 || (st.PID > 0 && st.PID != prevPID)
+			if st.Running && pidReplaced {
+				probeCtx, cancelProbe := context.WithTimeout(checkCtx, serviceReadyProbeTimeout)
+				health := deps.checkHealth(probeCtx, urls)
+				cancelProbe()
+				hasHealth = true
+				lastHealth = health
+				if health.OK {
+					return nil
+				}
 			}
 		}
+
+		timer := time.NewTimer(poll)
 		select {
 		case <-checkCtx.Done():
-			return fmt.Errorf("service was started but is not healthy; check clipal status and the service logs")
-		case <-time.After(250 * time.Millisecond):
+			timer.Stop()
+			return formatServiceNotReadyError(opts, prevPID, hasStatus, lastStatus, lastStatusErr, hasHealth, lastHealth)
+		case <-timer.C:
 		}
 	}
+}
+
+func formatServiceNotReadyError(
+	opts service.Options,
+	prevPID int,
+	hasStatus bool,
+	lastStatus service.Status,
+	lastStatusErr error,
+	hasHealth bool,
+	lastHealth healthStatus,
+) error {
+	var details []string
+	if hasStatus {
+		details = append(details, fmt.Sprintf("running=%t", lastStatus.Running))
+		if lastStatus.PID > 0 {
+			if prevPID > 0 && lastStatus.PID == prevPID {
+				details = append(details, fmt.Sprintf("pid=%d (unchanged)", lastStatus.PID))
+			} else {
+				details = append(details, fmt.Sprintf("pid=%d", lastStatus.PID))
+			}
+		}
+		if s := strings.TrimSpace(lastStatus.LastExit); s != "" {
+			details = append(details, "last_exit="+s)
+		}
+		if s := strings.TrimSpace(lastStatus.Detail); s != "" {
+			details = append(details, "detail="+s)
+		}
+	} else if lastStatusErr != nil {
+		details = append(details, "status_error="+lastStatusErr.Error())
+	}
+	if hasHealth && !lastHealth.OK {
+		if lastHealth.Error != "" {
+			details = append(details, fmt.Sprintf("health=%s: %s", lastHealth.URL, lastHealth.Error))
+		} else if lastHealth.HTTPStatus > 0 {
+			details = append(details, fmt.Sprintf("health=%s: HTTP %d", lastHealth.URL, lastHealth.HTTPStatus))
+		}
+	}
+	if logPath := strings.TrimSpace(lastStatus.StderrPath); logPath != "" {
+		details = append(details, "stderr="+logPath)
+	} else if logPath := strings.TrimSpace(opts.StderrPath); logPath != "" {
+		details = append(details, "stderr="+logPath)
+	}
+
+	if len(details) == 0 {
+		return fmt.Errorf("service was started but is not healthy; check clipal service status and the service logs")
+	}
+	return fmt.Errorf("service did not become healthy before timeout (%s); check clipal service status and the service logs", strings.Join(details, ", "))
 }
 
 func printServiceUsage(w io.Writer) {
