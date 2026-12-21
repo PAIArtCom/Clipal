@@ -17,20 +17,24 @@ mkdir -p "$BUILD_DIR"
 # Linker flags for version info
 LDFLAGS="-s -w -X main.version=$VERSION -X main.commit=$COMMIT -X main.date=$DATE"
 
-# Build targets
-TARGETS=(
-    "darwin:amd64"
-    "darwin:arm64"
-    "linux:amd64"
-    "linux:arm64"
-    "windows:amd64"
-    "windows:arm64"
-)
+# Build targets (override with space-separated TARGETS="os:arch ...")
+if [ -n "${TARGETS:-}" ]; then
+    read -r -a TARGET_LIST <<< "$TARGETS"
+else
+    TARGET_LIST=(
+        "darwin:amd64"
+        "darwin:arm64"
+        "linux:amd64"
+        "linux:arm64"
+        "windows:amd64"
+        "windows:arm64"
+    )
+fi
 
 echo "Building clipal $VERSION ($COMMIT)"
 echo "================================"
 
-for target in "${TARGETS[@]}"; do
+for target in "${TARGET_LIST[@]}"; do
     IFS=':' read -r os arch <<< "$target"
 
     output_dir="$BUILD_DIR/${os}-${arch}"

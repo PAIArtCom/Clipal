@@ -19,8 +19,47 @@ jobs:
     with:
       ref: ${{ github.sha }}
 
-  build-and-release:
+  build-darwin:
     needs: [ci, security]
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test native macOS outbound proxy
+        shell: bash
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=1 go test ./internal/outbound
+
+      - name: Build macOS binaries (CGO enabled)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}" \
+          TARGETS="darwin:amd64 darwin:arm64" \
+          CGO_ENABLED=1 \
+          ./scripts/build.sh
+
+      - name: Upload macOS binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: darwin-binaries
+          path: |
+            build/darwin-amd64/clipal
+            build/darwin-arm64/clipal
+          if-no-files-found: error
+
+  build-and-release:
+    needs: [ci, security, build-darwin]
     permissions:
       contents: write
       id-token: write
@@ -50,11 +89,19 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           node scripts/set_npm_version.js "$VERSION"
 
-      - name: Build binaries
+      - name: Build Linux and Windows binaries
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME}" ./scripts/build.sh
+          VERSION="${GITHUB_REF_NAME}" \
+          TARGETS="linux:amd64 linux:arm64 windows:amd64 windows:arm64" \
+          ./scripts/build.sh
+
+      - name: Download macOS binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: darwin-binaries
+          path: build
 
       - name: Prepare release assets
         shell: bash
